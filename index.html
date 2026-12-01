@@ -34,7 +34,19 @@ const firebaseConfig={apiKey:"AIzaSyCp1WRrY3qdobfA3hnlXW3acJIb58tH1w4",authDomai
 const allowed=["zx5319a@gmail.com","oliver60712@gmail.com"];
 const app=initializeApp(firebaseConfig),auth=getAuth(app),store=getFirestore(app),provider=new GoogleAuthProvider(),ref=doc(store,"households","our-home");
 provider.setCustomParameters({prompt:"select_account"});
-let applyingCloud=false,saveTimer=null,unsubscribe=null;
+let applyingCloud=false,saveTimer=null,unsubscribe=null,connectingUid=null;
+function applyCloudSnapshot(cloudRaw){
+ const currentRaw=localStorage.getItem("ourhome-data-v2")||"{}";
+ if(cloudRaw===currentRaw){sessionStorage.removeItem("ourhome-cloud-reload-once");return false;}
+ localStorage.setItem("ourhome-data-v2",cloudRaw);
+ if(sessionStorage.getItem("ourhome-cloud-reload-once")==="1"){
+   status("雲端資料已載入；為避免頁面反覆重整，已停止自動重整");
+   return true;
+ }
+ sessionStorage.setItem("ourhome-cloud-reload-once","1");
+ location.reload();
+ return true;
+}
 const status=t=>{const el=document.getElementById("syncStatus");if(el)el.textContent="・"+t};
 const persistenceReady=setPersistence(auth,browserLocalPersistence).catch(e=>{console.error("Firebase persistence error",e);status("登入初始化失敗："+(e.code||e.message));throw e});
 function showAuthError(e){const code=e?.code||"unknown";console.error("OUR HOME Google sign-in error",e);let msg=code;
@@ -57,13 +69,15 @@ window.ourHomeSignIn=()=>{
 };
 window.ourHomeSignOut=()=>signOut(auth).catch(showAuthError);
 async function connectCloud(user){
+ if(connectingUid===user.uid)return;
+ connectingUid=user.uid;
  status("已登入・正在載入雲端資料…");
  try{
    const snap=await getDoc(ref);
    const localRaw=localStorage.getItem("ourhome-data-v2")||"{}";
    if(snap.exists()&&snap.data().data){
      const cloudRaw=JSON.stringify(snap.data().data);
-     if(localRaw!==cloudRaw){applyingCloud=true;localStorage.setItem("ourhome-data-v2",cloudRaw);location.reload();return;}
+     if(localRaw!==cloudRaw){applyingCloud=true;if(applyCloudSnapshot(cloudRaw))return;}
    }else{
      const local=JSON.parse(localRaw);
      await setDoc(ref,{data:local,updatedAt:Date.now(),updatedBy:user.email});
@@ -73,10 +87,10 @@ async function connectCloud(user){
      if(!s.exists()||!s.data().data)return;
      const cloudRaw=JSON.stringify(s.data().data);
      const currentRaw=localStorage.getItem("ourhome-data-v2")||"{}";
-     if(cloudRaw!==currentRaw){applyingCloud=true;localStorage.setItem("ourhome-data-v2",cloudRaw);location.reload();}
+     if(cloudRaw!==currentRaw){applyingCloud=true;applyCloudSnapshot(cloudRaw);}
    },e=>{console.error("Firestore listener error",e);status("已登入・雲端監聽失敗："+(e.code||"請檢查權限"));});
    status("已登入・雲端已連線："+user.email);
- }catch(e){console.error("Firestore connection error",e);status("已登入・雲端連線失敗："+(e.code||e.message));}
+ }catch(e){connectingUid=null;console.error("Firestore connection error",e);status("已登入・雲端連線失敗："+(e.code||e.message));}
 }
 onAuthStateChanged(auth,async user=>{
  if(!user){if(unsubscribe){unsubscribe();unsubscribe=null;}status("尚未登入");return;}
