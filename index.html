@@ -28,7 +28,7 @@
 
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
-import {getAuth,GoogleAuthProvider,signInWithPopup,onAuthStateChanged,browserLocalPersistence,setPersistence,signOut} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
+import {getAuth,GoogleAuthProvider,signInWithPopup,onAuthStateChanged,signOut} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
 import {getFirestore,doc,getDoc,setDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 const firebaseConfig={apiKey:"AIzaSyCp1WRrY3qdobfA3hnlXW3acJIb58tH1w4",authDomain:"our-home-3f2f8.firebaseapp.com",projectId:"our-home-3f2f8",storageBucket:"our-home-3f2f8.firebasestorage.app",messagingSenderId:"547516476322",appId:"1:547516476322:web:62146b5b0f7b2e95bf60fb"};
 const allowed=["zx5319a@gmail.com","oliver60712@gmail.com"];
@@ -48,7 +48,6 @@ function applyCloudSnapshot(cloudRaw){
  return true;
 }
 const status=t=>{const el=document.getElementById("syncStatus");if(el)el.textContent="・"+t};
-const persistenceReady=setPersistence(auth,browserLocalPersistence).catch(e=>{console.error("Firebase persistence error",e);status("登入初始化失敗："+(e.code||e.message));throw e});
 function showAuthError(e){const code=e?.code||"unknown";console.error("OUR HOME Google sign-in error",e);let msg=code;
  if(code==="auth/popup-blocked")msg="登入視窗遭瀏覽器封鎖，請允許彈出式視窗後再試";
  else if(code==="auth/popup-closed-by-user")msg="登入視窗已關閉，請重新登入";
@@ -61,10 +60,19 @@ function showAuthError(e){const code=e?.code||"unknown";console.error("OUR HOME 
 window.ourHomeCloudSave=(data)=>{if(applyingCloud||!auth.currentUser)return;clearTimeout(saveTimer);saveTimer=setTimeout(async()=>{try{await setDoc(ref,{data,updatedAt:Date.now(),updatedBy:auth.currentUser.email},{merge:true});status("已登入・雲端已同步")}catch(e){status("已登入・同步失敗："+(e.code||"請檢查權限"));console.error(e)}},350)};
 window.ourHomeSignIn=()=>{
  status("正在開啟 Google 登入…");
- // 直接在點擊事件中開啟彈出視窗，避免 iOS Safari 跳轉登入的跨網站儲存限制
+ // 保留點擊手勢直接開啟 Google 視窗；登入結果直接交給雲端連線流程，
+ // 不再等待可能卡住的 auth observer 或 persistence promise。
  signInWithPopup(auth,provider).then(async result=>{
-   await persistenceReady;
-   status("Google 帳號已選取，正在確認家庭權限…");
+   const user=result.user;
+   const email=(user.email||"").toLowerCase();
+   if(!user.emailVerified||!allowed.includes(email)){
+     status("帳號未授權");
+     await signOut(auth);
+     alert("此 Google 帳號未獲家庭帳本授權。請使用已授權的家庭 Google 帳號登入。");
+     return;
+   }
+   status("Google 登入成功，正在同步家庭資料…");
+   await connectCloud(user);
  }).catch(showAuthError);
 };
 window.ourHomeSignOut=()=>signOut(auth).catch(showAuthError);
@@ -89,11 +97,11 @@ async function connectCloud(user){
      const currentRaw=localStorage.getItem("ourhome-data-v2")||"{}";
      if(cloudRaw!==currentRaw){applyingCloud=true;applyCloudSnapshot(cloudRaw);}
    },e=>{console.error("Firestore listener error",e);status("已登入・雲端監聽失敗："+(e.code||"請檢查權限"));});
-   status("已登入・雲端已連線："+user.email);
+   status("登入同步成功・"+user.email);
  }catch(e){connectingUid=null;console.error("Firestore connection error",e);status("已登入・雲端連線失敗："+(e.code||e.message));}
 }
 onAuthStateChanged(auth,async user=>{
- if(!user){if(unsubscribe){unsubscribe();unsubscribe=null;}status("尚未登入");return;}
+ if(!user){if(unsubscribe){unsubscribe();unsubscribe=null;}connectingUid=null;status("尚未登入");return;}
  const email=(user.email||"").toLowerCase();
  if(!user.emailVerified||!allowed.includes(email)){status("帳號未授權");await signOut(auth);alert("此 Google 帳號未獲家庭帳本授權。請使用已授權的家庭 Google 帳號登入。");return;}
  await connectCloud(user);
