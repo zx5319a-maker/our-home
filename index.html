@@ -28,25 +28,39 @@
 
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
-import {getAuth,GoogleAuthProvider,signInWithPopup,onAuthStateChanged,signOut} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
-import {getFirestore,doc,getDoc,setDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+import {getAuth,GoogleAuthProvider,signInWithPopup,onAuthStateChanged,signOut,setPersistence,browserLocalPersistence} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
+import {getFirestore,doc,getDoc,getDocFromServer,setDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 const firebaseConfig={apiKey:"AIzaSyCp1WRrY3qdobfA3hnlXW3acJIb58tH1w4",authDomain:"our-home-3f2f8.firebaseapp.com",projectId:"our-home-3f2f8",storageBucket:"our-home-3f2f8.firebasestorage.app",messagingSenderId:"547516476322",appId:"1:547516476322:web:62146b5b0f7b2e95bf60fb"};
 const allowed=["zx5319a@gmail.com","oliver60712@gmail.com"];
 const app=initializeApp(firebaseConfig),auth=getAuth(app),store=getFirestore(app),provider=new GoogleAuthProvider(),ref=doc(store,"households","our-home");
+// 明確使用本機持久登入，讓 iPhone 主畫面 App 關閉再開啟時可恢復登入狀態。
+const authPersistenceReady=setPersistence(auth,browserLocalPersistence);
 provider.setCustomParameters({prompt:"select_account"});
 let applyingCloud=false,saveTimer=null,unsubscribe=null,connectingUid=null;
 function applyCloudSnapshot(cloudRaw){
  const currentRaw=localStorage.getItem("ourhome-data-v2")||"{}";
- if(cloudRaw===currentRaw){sessionStorage.removeItem("ourhome-cloud-reload-once");return false;}
+ if(cloudRaw===currentRaw)return false;
+ // 套用雲端前保留一份本機快照，避免資料意外被覆蓋後完全無法回復。
+ try{
+   const local=JSON.parse(currentRaw);
+   const hasLocal=Object.values(local||{}).some(v=>Array.isArray(v)&&v.length>0);
+   if(hasLocal&&!localStorage.getItem("ourhome-data-v2-backup-before-cloud")){
+     localStorage.setItem("ourhome-data-v2-backup-before-cloud",currentRaw);
+   }
+ }catch(e){console.warn("Local backup skipped",e)}
  localStorage.setItem("ourhome-data-v2",cloudRaw);
- if(sessionStorage.getItem("ourhome-cloud-reload-once")==="1"){
-   status("雲端資料已載入；為避免頁面反覆重整，已停止自動重整");
-   return true;
- }
- sessionStorage.setItem("ourhome-cloud-reload-once","1");
- location.reload();
+ if(typeof window.ourHomeApplyCloudData==="function")window.ourHomeApplyCloudData(cloudRaw);
  return true;
 }
+window.ourHomeSyncReady=false;
+window.ourHomeLoginState="idle";
+window.ourHomeLoginFailureSticky=false;
+window.ourHomeLoginEmail="";
+const updateLoginButton=()=>{
+ const b=document.getElementById("googleLoginButton");
+ if(!b)return;
+ b.textContent=window.ourHomeLoginState==="success"?"登入同步成功":window.ourHomeLoginState==="failure"?"登入失敗":window.ourHomeLoginState==="loading"?"登入中…":"Google 登入／同步";
+};
 const status=t=>{const el=document.getElementById("syncStatus");if(el)el.textContent="・"+t};
 function showAuthError(e){const code=e?.code||"unknown";console.error("OUR HOME Google sign-in error",e);let msg=code;
  if(code==="auth/popup-blocked")msg="登入視窗遭瀏覽器封鎖，請允許彈出式視窗後再試";
@@ -55,55 +69,183 @@ function showAuthError(e){const code=e?.code||"unknown";console.error("OUR HOME 
  else if(code==="auth/operation-not-allowed")msg="Firebase 尚未啟用 Google 登入提供者";
  else if(code==="auth/network-request-failed")msg="網路連線失敗，請確認網路後重試";
  else if(code==="auth/invalid-api-key")msg="Firebase API 金鑰設定有誤";
- status("登入失敗："+msg);alert("OUR HOME 登入失敗\n"+msg+"\n錯誤代碼："+code);
+ window.ourHomeLoginState="failure";window.ourHomeLoginFailureSticky=true;window.ourHomeLoginEmail="";window.ourHomeSyncReady=false;updateLoginButton();status("登入失敗："+msg);alert("OUR HOME 登入失敗\n"+msg+"\n錯誤代碼："+code);
 }
-window.ourHomeCloudSave=(data)=>{if(applyingCloud||!auth.currentUser)return;clearTimeout(saveTimer);saveTimer=setTimeout(async()=>{try{await setDoc(ref,{data,updatedAt:Date.now(),updatedBy:auth.currentUser.email},{merge:true});status("已登入・雲端已同步")}catch(e){status("已登入・同步失敗："+(e.code||"請檢查權限"));console.error(e)}},350)};
+// 以紀錄 ID 合併兩支手機的新增資料，避免其中一支尚未上傳的紀錄被另一支覆蓋。
+function mergeRecordArrays(cloudList,localList){
+ const out=[],seen=new Set();
+ const add=(item,preferExisting)=>{
+  let key=item&&item.id!=null?"id:"+String(item.id):"json:"+JSON.stringify(item);
+  if(seen.has(key)){
+   if(!preferExisting){const i=out.findIndex(x=>(x&&x.id!=null?"id:"+String(x.id):"json:"+JSON.stringify(x))===key);if(i>=0)out[i]=item;}
+   return;
+  }
+  seen.add(key);out.push(item);
+ };
+ // 雲端版本優先保留同一筆 ID 的內容；本機獨有的新紀錄會補進來。
+ (Array.isArray(cloudList)?cloudList:[]).forEach(x=>add(x,true));
+ (Array.isArray(localList)?localList:[]).forEach(x=>add(x,true));
+ return out;
+}
+function mergeHouseholdData(cloudData,localData){
+ const merged={...(cloudData||{}),...(localData||{})};
+ const arrayKeys=["transactions","shopping","events","baby","goals","recurringRules"];
+ arrayKeys.forEach(k=>{if(Array.isArray(cloudData?.[k])||Array.isArray(localData?.[k]))merged[k]=mergeRecordArrays(cloudData?.[k],localData?.[k]);});
+ const cloudFund=cloudData?.childFund||{},localFund=localData?.childFund||{};
+ merged.childFund={...cloudFund,...localFund};
+ ["gifts","transfers","uses"].forEach(k=>{if(Array.isArray(cloudFund[k])||Array.isArray(localFund[k]))merged.childFund[k]=mergeRecordArrays(cloudFund[k],localFund[k]);});
+ merged.cardDeposits={...(cloudData?.cardDeposits||{}),...(localData?.cardDeposits||{})};
+ return merged;
+}
+function stableStringify(value){if(Array.isArray(value))return "["+value.map(stableStringify).join(",")+"]";if(value&&typeof value==="object")return "{"+Object.keys(value).sort().map(k=>JSON.stringify(k)+":"+stableStringify(value[k])).join(",")+"}";return JSON.stringify(value)}
+function sameData(a,b){try{return stableStringify(a)===stableStringify(b)}catch{return false}}
+let localDirty=false,cloudWriteInProgress=false,lastCloudUpdatedAt=0;
+async function writeHouseholdData(data,user){
+ const payload=JSON.parse(JSON.stringify(data||{}));
+ cloudWriteInProgress=true;
+ try{
+  const updatedAt=Date.now();
+  await setDoc(ref,{data:payload,updatedAt,updatedBy:user?.email||auth.currentUser?.email||""},{merge:true});
+  lastCloudUpdatedAt=Math.max(lastCloudUpdatedAt,updatedAt);
+  return payload;
+ }finally{cloudWriteInProgress=false;}
+}
+window.ourHomeCloudSave=(data)=>{
+ // 雲端初次載入完成前不寫入；先標記本機有新變更，避免即時監聽器用舊快照蓋掉。
+ if(applyingCloud||!auth.currentUser||!window.ourHomeSyncReady)return;
+ localDirty=true;
+ const payload=JSON.parse(JSON.stringify(data||{}));
+ clearTimeout(saveTimer);
+ saveTimer=setTimeout(async()=>{
+  const user=auth.currentUser;
+  if(!user||!window.ourHomeSyncReady)return;
+  try{
+   await writeHouseholdData(payload,user);
+   const current=JSON.parse(localStorage.getItem("ourhome-data-v2")||"{}");
+   if(sameData(current,payload))localDirty=false;
+   status("登入同步成功・雲端已更新");
+  }catch(e){status("登入成功・雲端同步失敗："+(e.code||"請檢查權限"));console.error("OUR HOME save error",e);}
+ },450);
+};
 window.ourHomeSignIn=()=>{
+ window.ourHomeLoginFailureSticky=false;window.ourHomeLoginState="loading";window.ourHomeSyncReady=false;updateLoginButton();
  status("正在開啟 Google 登入…");
- // 保留點擊手勢直接開啟 Google 視窗；登入結果直接交給雲端連線流程，
- // 不再等待可能卡住的 auth observer 或 persistence promise。
- signInWithPopup(auth,provider).then(async result=>{
+ // 持久登入設定於頁面載入時啟動；登入成功後由 Firebase 狀態監聽器接手同步。
+ authPersistenceReady.then(()=>signInWithPopup(auth,provider)).then(async result=>{
    const user=result.user;
    const email=(user.email||"").toLowerCase();
    if(!user.emailVerified||!allowed.includes(email)){
-     status("帳號未授權");
+     window.ourHomeLoginState="failure";window.ourHomeLoginFailureSticky=true;window.ourHomeLoginEmail="";window.ourHomeSyncReady=false;updateLoginButton();status("登入失敗・帳號未授權");
      await signOut(auth);
      alert("此 Google 帳號未獲家庭帳本授權。請使用已授權的家庭 Google 帳號登入。");
      return;
    }
-   status("Google 登入成功，正在同步家庭資料…");
+   window.ourHomeLoginState="loading";window.ourHomeLoginEmail=email;updateLoginButton();
+   status("Google 登入成功・正在載入雲端資料…");
    await connectCloud(user);
  }).catch(showAuthError);
 };
-window.ourHomeSignOut=()=>signOut(auth).catch(showAuthError);
+window.ourHomeSignOut=()=>{window.ourHomeLoginFailureSticky=false;window.ourHomeLoginState="idle";window.ourHomeLoginEmail="";window.ourHomeSyncReady=false;localDirty=false;updateLoginButton();return signOut(auth).catch(showAuthError)};
+function hasUserRecords(data){
+ if(!data||typeof data!=="object")return false;
+ return ["transactions","shopping","events","baby","goals","recurringRules"].some(k=>Array.isArray(data[k])&&data[k].length>0)
+   || ["gifts","uses","transfers"].some(k=>Array.isArray(data.childFund?.[k])&&data.childFund[k].length>0);
+}
 async function connectCloud(user){
  if(connectingUid===user.uid)return;
  connectingUid=user.uid;
- status("已登入・正在載入雲端資料…");
+ window.ourHomeSyncReady=false;
+ status("已登入・正在安全載入家庭雲端資料…");
  try{
-   const snap=await getDoc(ref);
-   const localRaw=localStorage.getItem("ourhome-data-v2")||"{}";
-   if(snap.exists()&&snap.data().data){
-     const cloudRaw=JSON.stringify(snap.data().data);
-     if(localRaw!==cloudRaw){applyingCloud=true;if(applyCloudSnapshot(cloudRaw))return;}
+   // 先讀取伺服器資料，不用可能過期的本機快取作為第一次同步依據。
+   const snap=await getDocFromServer(ref);
+   const localData=JSON.parse(localStorage.getItem("ourhome-data-v2")||"{}");
+   if(snap.exists()&&snap.data().data&&typeof snap.data().data==="object"){
+     const cloudData=snap.data().data;
+     lastCloudUpdatedAt=Number(snap.data().updatedAt||0);
+     const localHas=hasUserRecords(localData),cloudHas=hasUserRecords(cloudData);
+     if(localHas&&!cloudHas){
+       // 本機有紀錄、雲端是空帳本：先上傳本機，絕不以空雲端覆蓋本機。
+       await writeHouseholdData(localData,user);
+     }else if(cloudHas&&!localHas){
+       applyingCloud=true;try{applyCloudSnapshot(JSON.stringify(cloudData))}finally{applyingCloud=false;}
+     }else if(localHas&&cloudHas){
+       const merged=mergeHouseholdData(cloudData,localData);
+       if(!sameData(merged,cloudData))await writeHouseholdData(merged,user);
+       if(!sameData(merged,localData)){applyingCloud=true;try{applyCloudSnapshot(JSON.stringify(merged))}finally{applyingCloud=false;}}
+     }else if(!sameData(localData,cloudData)){
+       // 兩邊都沒有帳目時保留預設欄位，並補齊雲端缺少的結構。
+       const merged=mergeHouseholdData(cloudData,localData);
+       if(!sameData(merged,cloudData))await writeHouseholdData(merged,user);
+       if(!sameData(merged,localData)){applyingCloud=true;try{applyCloudSnapshot(JSON.stringify(merged))}finally{applyingCloud=false;}}
+     }
    }else{
-     const local=JSON.parse(localRaw);
-     await setDoc(ref,{data:local,updatedAt:Date.now(),updatedBy:user.email});
+     // 第一次建立家庭文件：以目前本機預設資料初始化。
+     await writeHouseholdData(localData,user);
    }
    if(unsubscribe)unsubscribe();
-   unsubscribe=onSnapshot(ref,s=>{
-     if(!s.exists()||!s.data().data)return;
-     const cloudRaw=JSON.stringify(s.data().data);
-     const currentRaw=localStorage.getItem("ourhome-data-v2")||"{}";
-     if(cloudRaw!==currentRaw){applyingCloud=true;applyCloudSnapshot(cloudRaw);}
-   },e=>{console.error("Firestore listener error",e);status("已登入・雲端監聽失敗："+(e.code||"請檢查權限"));});
+   unsubscribe=onSnapshot(ref,{includeMetadataChanges:true},snapShot=>{
+     // Firebase 先送出的本機快取快照可能過期；只採用伺服器確認後的版本。
+     if(snapShot.metadata?.fromCache)return;
+     if(!snapShot.exists()||!snapShot.data().data)return;
+     const remote=snapShot.data();
+     const remoteUpdatedAt=Number(remote.updatedAt||0);
+     if(remoteUpdatedAt&&remoteUpdatedAt<lastCloudUpdatedAt)return;
+     lastCloudUpdatedAt=Math.max(lastCloudUpdatedAt,remoteUpdatedAt);
+     const cloudData=remote.data;
+     const currentData=JSON.parse(localStorage.getItem("ourhome-data-v2")||"{}");
+     if(sameData(cloudData,currentData))return;
+     const localHas=hasUserRecords(currentData),cloudHas=hasUserRecords(cloudData);
+     if(localDirty){
+       // 本機有尚未完成的寫入時，合併兩邊新增紀錄，再回寫雲端。
+       const merged=mergeHouseholdData(cloudData,currentData);
+       applyingCloud=true;try{applyCloudSnapshot(JSON.stringify(merged))}finally{applyingCloud=false;}
+       if(!sameData(merged,cloudData))writeHouseholdData(merged,auth.currentUser).then(()=>{localDirty=false}).catch(e=>{console.error(e);status("登入成功・雲端同步失敗");});
+       else localDirty=false;
+       return;
+     }
+     if(localHas&&!cloudHas){
+       // 防止雲端空快照把本機帳本清空。
+       writeHouseholdData(currentData,auth.currentUser).catch(e=>{console.error(e);status("登入成功・雲端同步失敗");});
+       return;
+     }
+     if(localHas&&cloudHas){
+       const merged=mergeHouseholdData(cloudData,currentData);
+       if(!sameData(merged,cloudData))writeHouseholdData(merged,auth.currentUser).catch(e=>console.error(e));
+       if(!sameData(merged,currentData)){applyingCloud=true;try{applyCloudSnapshot(JSON.stringify(merged))}finally{applyingCloud=false;}}
+       return;
+     }
+     applyingCloud=true;try{applyCloudSnapshot(JSON.stringify(cloudData))}finally{applyingCloud=false;}
+   },e=>{console.error("Firestore listener error",e);status("登入成功・雲端監聽失敗："+(e.code||"請檢查權限"));});
+   window.ourHomeLoginState="success";
+   window.ourHomeLoginEmail=(user.email||"").toLowerCase();
+   window.ourHomeSyncReady=true;
+   updateLoginButton();
    status("登入同步成功・"+user.email);
- }catch(e){connectingUid=null;console.error("Firestore connection error",e);status("已登入・雲端連線失敗："+(e.code||e.message));}
+ }catch(e){
+   connectingUid=null;
+   window.ourHomeLoginState="success";
+   window.ourHomeLoginEmail=(user.email||"").toLowerCase();
+   window.ourHomeSyncReady=false;
+   updateLoginButton();
+   console.error("Firestore connection error",e);
+   status("登入成功・雲端同步失敗："+(e.code||e.message));
+ }
 }
 onAuthStateChanged(auth,async user=>{
- if(!user){if(unsubscribe){unsubscribe();unsubscribe=null;}connectingUid=null;status("尚未登入");return;}
+ try{await authPersistenceReady;}catch(e){showAuthError(e);return;}
+ if(!user){
+  if(unsubscribe){unsubscribe();unsubscribe=null;}
+  connectingUid=null;localDirty=false;window.ourHomeLoginState=window.ourHomeLoginFailureSticky?"failure":"idle";window.ourHomeLoginEmail="";window.ourHomeSyncReady=false;updateLoginButton();status("尚未登入");
+  return;
+ }
  const email=(user.email||"").toLowerCase();
- if(!user.emailVerified||!allowed.includes(email)){status("帳號未授權");await signOut(auth);alert("此 Google 帳號未獲家庭帳本授權。請使用已授權的家庭 Google 帳號登入。");return;}
+ if(!user.emailVerified||!allowed.includes(email)){
+  window.ourHomeLoginState="failure";window.ourHomeLoginFailureSticky=true;window.ourHomeLoginEmail="";window.ourHomeSyncReady=false;updateLoginButton();status("登入失敗・帳號未授權");
+  await signOut(auth);alert("此 Google 帳號未獲家庭帳本授權。請使用已授權的家庭 Google 帳號登入。");return;
+ }
+ // Firebase 會自動恢復已保存的登入憑證；不需每次重開 App 再手動登入。
+ window.ourHomeLoginState="loading";window.ourHomeLoginEmail=email;updateLoginButton();
  await connectCloud(user);
 });
 </script>
@@ -116,14 +258,30 @@ const DEFAULT_CARDS=[
 {name:"妤｜富邦",holder:"妤",bank:"富邦",close:8,due:24},
 {name:"妤｜中信",holder:"妤",bank:"中國信託",close:5,due:23}
 ];
-const blank=()=>({transactions:[],shopping:[],events:[],cards:DEFAULT_CARDS,categories:DEFAULT_CATS,goals:[],baby:[],settings:{startDay:10,endDay:9}});
+const blank=()=>({transactions:[],shopping:[],events:[],cards:DEFAULT_CARDS,categories:DEFAULT_CATS,goals:[],baby:[],familyMembers:{dad:{name:"爸爸",email:"oliver60712@gmail.com"},mom:{name:"媽媽",email:"zx5319a@gmail.com"}},householdName:"OUR HOME",settings:{startDay:10,endDay:9}});
 let db=load();
+// Firebase 雲端資料載入時直接更新畫面，不使用 location.reload()，避免 iPhone 登入狀態中斷。
+window.ourHomeApplyCloudData=(raw)=>{
+ try{
+  const incoming=JSON.parse(raw);
+  db={...blank(),...incoming,
+   familyMembers:incoming.familyMembers||blank().familyMembers,
+   householdName:incoming.householdName||"OUR HOME",
+   childFund:incoming.childFund||{gifts:[],transfers:[],uses:[]},
+   recurringRules:incoming.recurringRules||[],
+   cardDeposits:incoming.cardDeposits||{}};
+  localStorage.setItem("ourhome-data-v2",JSON.stringify(db));
+  render();
+ }catch(e){console.error("Cannot apply cloud data to app",e)}
+};
 function load(){
   try{
     const saved=localStorage.getItem("ourhome-data-v2");
     if(saved){
       const existing=JSON.parse(saved);
       return {...blank(),...existing,
+        familyMembers:existing.familyMembers||blank().familyMembers,
+        householdName:existing.householdName||"OUR HOME",
         childFund:existing.childFund||{gifts:[],transfers:[],uses:[]},
         recurringRules:existing.recurringRules||[],
         cardDeposits:existing.cardDeposits||{}};
@@ -136,7 +294,7 @@ let page="home",month=new Date(),modalType=null,statsMonth=new Date();
 const $=s=>document.querySelector(s), esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const money=n=>Number(n||0).toLocaleString("zh-TW");
 function cycle(d){let x=new Date(d),start=new Date(x.getFullYear(),x.getMonth(),10);if(x.getDate()<10)start.setMonth(start.getMonth()-1);let end=new Date(start.getFullYear(),start.getMonth()+1,9);return {start,end,label:`${start.getFullYear()}/${start.getMonth()+1}/${10} – ${end.getFullYear()}/${end.getMonth()+1}/9`}}
-function currentTx(){let c=cycle(new Date());let startDate=`${c.start.getFullYear()}-${String(c.start.getMonth()+1).padStart(2,"0")}-10`;let endDate=`${c.end.getFullYear()}-${String(c.end.getMonth()+1).padStart(2,"0")}-09`;return db.transactions.filter(t=>t.date&&t.date>=startDate&&t.date<=endDate)}
+function currentTx(){let c=cycle(new Date());let a=`${c.start.getFullYear()}-${String(c.start.getMonth()+1).padStart(2,"0")}-10`,b=`${c.end.getFullYear()}-${String(c.end.getMonth()+1).padStart(2,"0")}-09`;return db.transactions.filter(t=>t.date&&t.date>=a&&t.date<=b)}
 function render(){document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("active",b.dataset.page===page));let m=$("#main");m.innerHTML=page==="home"?home():page==="shopping"?shopping():page==="calendar"?calendar():page==="baby"?baby():page==="stats"?stats():settings()}
 function home(){let tx=currentTx(),inc=tx.filter(t=>t.kind==="收入").reduce((a,t)=>a+ +t.amount,0),out=tx.filter(t=>t.kind==="支出").reduce((a,t)=>a+ +t.amount,0),c=cycle(new Date());
 return `<section class="section"><div class="eyebrow">HELLO, OUR FAMILY ♡</div><div class="h1">家庭收支總覽</div><div class="sub">帳務期間：${c.label}　·　本期收支紀錄</div>
@@ -169,9 +327,11 @@ function openBaby(id){let x=(db.baby||[]).find(a=>a.id===id)||{type:"成長",tit
 
 function cardDueDate(monthKey, dueDay){
  const [y,m]=monthKey.split("-").map(Number);
- const lastDay=new Date(y,m,0).getDate();
+ const dueMonth=new Date(y,m,1);
+ const dueYear=dueMonth.getFullYear(),dueMonthNo=dueMonth.getMonth()+1;
+ const lastDay=new Date(dueYear,dueMonthNo,0).getDate();
  const day=Math.min(Number(dueDay)||1,lastDay);
- return `${y}-${String(m).padStart(2,"0")}-${String(day).padStart(2,"0")}`;
+ return `${dueYear}-${String(dueMonthNo).padStart(2,"0")}-${String(day).padStart(2,"0")}`;
 }
 function resetExpiredCardDeposits(monthKey){
  const today=new Date().toLocaleDateString("en-CA");
@@ -190,18 +350,13 @@ function resetExpiredCardDeposits(monthKey){
  }
 }
 function stats(){
- // 統計期間與首頁一致：每月 10 日至次月 9 日。
- const period=cycle(statsMonth);
- const start=period.start;
- const end=period.end;
+ // 與首頁一致：每期為每月 10 日至次月 9 日。
+ const period=cycle(statsMonth),start=period.start,end=period.end;
  const key=`${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,"0")}`;
  const startDate=`${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,"0")}-10`;
  const endDate=`${end.getFullYear()}-${String(end.getMonth()+1).padStart(2,"0")}-09`;
  const periodLabel=`${start.getFullYear()}/${start.getMonth()+1}/10 – ${end.getFullYear()}/${end.getMonth()+1}/9`;
- const monthTx=db.transactions.filter(t=>{
-   if(!t.date)return false;
-   return t.date>=startDate&&t.date<=endDate;
- });
+ const monthTx=db.transactions.filter(t=>t.date&&t.date>=startDate&&t.date<=endDate);
  const tx=monthTx.filter(t=>t.kind==="支出");
  const incomeTx=monthTx.filter(t=>t.kind==="收入");
  const incomeTotal=incomeTx.reduce((s,t)=>s+Number(t.amount||0),0);
@@ -214,15 +369,11 @@ function stats(){
  const deposits=db.cardDeposits||{};
  return `<section class="section"><div class="eyebrow">MONTHLY DATABASE</div><div class="h1">每月統計資料庫</div><div class="sub">統一依每月 10 日至次月 9 日計算；信用卡結帳日不影響帳務歸屬。</div>
  <div class="card"><div class="monthbar"><button class="btn small secondary" onclick="moveStats(-1)">‹</button><b>${periodLabel}</b><button class="btn small secondary" onclick="moveStats(1)">›</button></div>
- <div class="stats"><div class="stat"><small>本期總收入</small><b class="income">$${money(incomeTotal)}</b></div><div class="stat"><small>本期總支出</small><b>$${money(total)}</b></div><div class="stat"><small>本期剩餘</small><b class="${balance>=0?"income":"expense"}">$${money(balance)}</b></div><div class="stat"><small>信用卡支出</small><b>$${money(cardTotal)}</b></div><div class="stat"><small>非信用卡支出</small><b>$${money(nonCard)}</b></div><div class="stat"><small>收支筆數</small><b>${monthTx.length} 筆</b></div></div><div class="notice" style="margin-top:10px">本期剩餘 = 總收入 − 總支出。所有收入、現金支出及信用卡消費，都依實際紀錄日期歸入本期（10 日至次月 9 日）；信用卡結帳日只影響銀行帳單，不改變帳本月份。繳信用卡帳單不再新增一筆支出，避免重複計算。</div></div>
+ <div class="stats"><div class="stat"><small>本期總收入</small><b class="income">$${money(incomeTotal)}</b></div><div class="stat"><small>本期總支出</small><b>$${money(total)}</b></div><div class="stat"><small>本期剩餘</small><b class="${balance>=0?"income":"expense"}">$${money(balance)}</b></div><div class="stat"><small>信用卡支出</small><b>$${money(cardTotal)}</b></div><div class="stat"><small>非信用卡支出</small><b>$${money(nonCard)}</b></div><div class="stat"><small>收支筆數</small><b>${monthTx.length} 筆</b></div></div><div class="notice" style="margin-top:10px">本期剩餘 = 總收入 − 總支出。收入、現金支出及信用卡消費都依實際紀錄日期歸入本期（10 日至次月 9 日）；信用卡結帳日只影響銀行帳單，不改變帳本期間。繳信用卡帳單不再新增一筆支出，避免重複計算。</div></div>
  <div class="card"><b>各支出分類</b>${(db.categories.expense||[]).map(cat=>{let n=tx.filter(t=>t.category===cat).reduce((s,t)=>s+Number(t.amount||0),0);return `<div class="listitem"><span class="grow">${esc(cat)}</span><b>$${money(n)}</b></div>`}).join("")}</div>
- <div class="card"><b>四張信用卡支出與存款確認</b>${cards.map(c=>{let id=key+"|"+c.name,done=!!deposits[id],due=cardDueDate(key,c.due),expired=new Date().toLocaleDateString("en-CA")>due;return `<div class="listitem"><div class="grow"><b>${esc(c.name)}</b><div class="muted">本期支出 $${money(c.total)} · ${start.getMonth()+1} 月 ${c.due} 日繳款</div></div><label class="row" style="font-size:12px"><input type="checkbox" ${done?"checked":""} ${expired?"disabled":""} onchange="setCardDeposit('${esc(id)}',this.checked)"> 已存款</label><span class="pill ${done?"greenpill":"pinkpill"}">${done?"已存好":"待存款"}</span></div>`}).join("")}<div class="notice">存款確認代表已將自動扣款所需款項存好，不代表銀行已完成扣款。每張卡在當月繳款日隔天會自動重設為「待存款」，供下個月重新確認。</div></div></section>`;
+ <div class="card"><b>四張信用卡支出與存款確認</b>${cards.map(c=>{let id=key+"|"+c.name,done=!!deposits[id],due=cardDueDate(key,c.due),expired=new Date().toLocaleDateString("en-CA")>due;return `<div class="listitem"><div class="grow"><b>${esc(c.name)}</b><div class="muted">本期支出 $${money(c.total)} · ${end.getMonth()+1} 月 ${c.due} 日繳款</div></div><label class="row" style="font-size:12px"><input type="checkbox" ${done?"checked":""} ${expired?"disabled":""} onchange="setCardDeposit('${esc(id)}',this.checked)"> 已存款</label><span class="pill ${done?"greenpill":"pinkpill"}">${done?"已存好":"待存款"}</span></div>`}).join("")}<div class="notice">存款確認代表已將自動扣款所需款項存好，不代表銀行已完成扣款。每張卡在當月繳款日隔天會自動重設為「待存款」，供下個月重新確認。</div></div></section>`;
 }
-function moveStats(n){
- const current=cycle(statsMonth).start;
- statsMonth=new Date(current.getFullYear(),current.getMonth()+n,10);
- render();
-}
+function moveStats(n){const current=cycle(statsMonth).start;statsMonth=new Date(current.getFullYear(),current.getMonth()+n,10);render()}
 function setCardDeposit(id,v){db.cardDeposits=db.cardDeposits||{};db.cardDeposits[id]=v;save()}
 function recurringManagement(){
  const rules=db.recurringRules||[];
@@ -244,7 +395,24 @@ function removeRule(id){if(!confirm("刪除循環設定？過去紀錄會保留�
 function nextOccurrence(r){let d=new Date(r.lastGenerated+"T12:00:00");if(r.frequency==="monthly"){let y=d.getFullYear(),m=d.getMonth()+1,day=Number(r.template.date.slice(8,10));return new Date(y,m,Math.min(day,new Date(y,m+1,0).getDate())).toLocaleDateString("en-CA")}return new Date(d.getFullYear()+1,d.getMonth(),d.getDate()).toLocaleDateString("en-CA")}
 function generateDue(){let today=new Date().toLocaleDateString("en-CA"),changed=false;(db.recurringRules||[]).forEach(r=>{if(!r.active)return;let guard=0;while(guard++<240){let next=nextOccurrence(r);if(next>today)break;r.lastGenerated=next;changed=true;if((r.skipped||[]).includes(next))continue;let exists=db.transactions.some(t=>t.recurringRuleId===r.id&&t.date===next);if(!exists){db.transactions.push({...r.template,id:crypto.randomUUID(),date:next,recurringRuleId:r.id,generated:true});changed=true;}}});if(changed){localStorage.setItem("ourhome-data-v2",JSON.stringify(db));if(window.ourHomeCloudSave)window.ourHomeCloudSave(db)}}
 
-function settings(){return `<section class="section"><div class="eyebrow">FAMILY SETTINGS</div><div class="h1">家庭設定</div><div class="sub">集中管理家庭帳本與共用資料。</div><div class="card"><div class="settingsrow"><b>家庭成員</b><div class="muted">家庭共用帳本：兩位家長使用各自 Google 帳號登入。正式開通登入後再設定成員權限。</div></div><div class="settingsrow"><b>帳務週期</b><div class="muted">每月 10 日至次月 9 日</div></div><div class="settingsrow"><b>信用卡管理</b>${db.cards.map((c,i)=>`<div class="listitem"><div class="grow"><b>${esc(c.name)}</b><div class="muted">結帳 ${c.close} 日・繳款 ${c.due} 日</div></div><button class="btn small ghost" onclick="editCard(${i})">編輯</button></div>`).join("")}</div><div class="settingsrow"><div class="row between"><b>收支分類</b><button class="btn small ghost" onclick="editCats()">編輯分類</button></div><div class="muted">支出：${db.categories.expense.join("、")}</div><div class="muted">收入：${db.categories.income.join("、")}</div></div><div class="settingsrow"><div class="row between"><b>家庭存款目標</b><button class="btn small ghost" onclick="openGoal()">＋ 新增目標</button></div>${(db.goals||[]).map((g,i)=>`<div class="listitem"><div class="grow"><b>${esc(g.name)}</b><div class="muted">目標 $${money(g.target)} · 已存 $${money(g.saved)}</div><div class="progress"><i style="width:${Math.min(100,g.target?g.saved/g.target*100:0)}%"></i></div></div><div class="actions"><button onclick="openGoal('${g.id}')">編輯</button><button onclick="del('goals','${g.id}')">刪除</button></div></div>`).join("")||'<div class="muted" style="padding:10px 0">例如：沖繩旅遊基金、緊急預備金、忻翰成長基金。</div>'}</div><div class="settingsrow"><b>固定收支管理</b>`+recurringManagement()+`</div><div class="settingsrow"><b>雲端同步與系統</b><div class="muted">Firebase 雲端同步已整合，請使用授權的家庭 Google 帳號登入。</div><div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn small secondary" onclick="window.ourHomeSignIn&&window.ourHomeSignIn()">Google 登入／同步</button><button class="btn small ghost" onclick="window.ourHomeSignOut&&window.ourHomeSignOut()">登出</button></div></div></div><div class="notice">尚未登入時資料只保存在這台裝置；登入授權家庭 Google 帳號後才會同步至共用雲端帳本。</div></section>`}
+function settings(){return `<section class="section"><div class="eyebrow">FAMILY SETTINGS</div><div class="h1">家庭設定</div><div class="sub">集中管理家庭帳本與共用資料。</div><div class="card"><div class="settingsrow"><div class="row between"><b>家庭成員</b><button class="btn small ghost" onclick="editFamilyMembers()">編輯</button></div><div class="muted">${esc(db.familyMembers?.dad?.name||"爸爸")}、${esc(db.familyMembers?.mom?.name||"媽媽")}｜2 位家庭成員</div><div class="muted">家庭帳本：${esc(db.householdName||"OUR HOME")}</div></div><div class="settingsrow"><b>帳務週期</b><div class="muted">每月 10 日至次月 9 日</div></div><div class="settingsrow"><b>信用卡管理</b>${db.cards.map((c,i)=>`<div class="listitem"><div class="grow"><b>${esc(c.name)}</b><div class="muted">結帳 ${c.close} 日・繳款 ${c.due} 日</div></div><button class="btn small ghost" onclick="editCard(${i})">編輯</button></div>`).join("")}</div><div class="settingsrow"><div class="row between"><b>收支分類</b><button class="btn small ghost" onclick="editCats()">編輯分類</button></div><div class="muted">支出：${db.categories.expense.join("、")}</div><div class="muted">收入：${db.categories.income.join("、")}</div></div><div class="settingsrow"><div class="row between"><b>家庭存款目標</b><button class="btn small ghost" onclick="openGoal()">＋ 新增目標</button></div>${(db.goals||[]).map((g,i)=>`<div class="listitem"><div class="grow"><b>${esc(g.name)}</b><div class="muted">目標 $${money(g.target)} · 已存 $${money(g.saved)}</div><div class="progress"><i style="width:${Math.min(100,g.target?g.saved/g.target*100:0)}%"></i></div></div><div class="actions"><button onclick="openGoal('${g.id}')">編輯</button><button onclick="del('goals','${g.id}')">刪除</button></div></div>`).join("")||'<div class="muted" style="padding:10px 0">例如：沖繩旅遊基金、緊急預備金、忻翰成長基金。</div>'}</div><div class="settingsrow"><b>固定收支管理</b>`+recurringManagement()+`</div><div class="settingsrow"><b>雲端同步與系統</b><div class="muted">登入狀態與雲端同步狀態分開顯示；重新開啟主畫面 App 時會自動恢復已登入的帳號。</div><div class="row" style="gap:8px;flex-wrap:wrap"><button id="googleLoginButton" class="btn small secondary" onclick="window.ourHomeSignIn&&window.ourHomeSignIn()">${window.ourHomeLoginState==="success"?"登入同步成功":window.ourHomeLoginState==="failure"?"登入失敗":window.ourHomeLoginState==="loading"?"登入中…":"Google 登入／同步"}</button><button class="btn small ghost" onclick="window.ourHomeSignOut&&window.ourHomeSignOut()">登出</button></div></div></div><div class="notice">尚未登入時資料只保存在這台裝置；登入授權家庭 Google 帳號後才會同步至共用雲端帳本。</div></section>`}
+function editFamilyMembers(){
+ const fm=db.familyMembers||{dad:{name:"爸爸",email:"oliver60712@gmail.com"},mom:{name:"媽媽",email:"zx5319a@gmail.com"}};
+ modal("編輯家庭成員",`<form id="familyForm">
+ <div class="field"><label>爸爸｜顯示名稱</label><input name="dadName" required maxlength="20" value="${esc(fm.dad?.name||"爸爸")}"></div>
+ <div class="field"><label>爸爸｜Google 帳號</label><input name="dadEmail" type="email" required value="${esc(fm.dad?.email||"oliver60712@gmail.com")}"></div>
+ <div class="field"><label>媽媽｜顯示名稱</label><input name="momName" required maxlength="20" value="${esc(fm.mom?.name||"媽媽")}"></div>
+ <div class="field"><label>媽媽｜Google 帳號</label><input name="momEmail" type="email" required value="${esc(fm.mom?.email||"zx5319a@gmail.com")}"></div>
+ <div class="field"><label>家庭帳本名稱</label><input name="householdName" required maxlength="30" value="${esc(db.householdName||"OUR HOME")}"></div>
+ <div class="notice">提醒：修改 Google 帳號欄位只會更新帳本顯示資料；若真的更換登入帳號，還需要同步更新 Firebase 授權名單與 Firestore 安全規則，否則新帳號仍無法登入同步。</div>
+ <button class="btn full" style="margin-top:12px">儲存設定</button></form>`);
+ $("#familyForm").onsubmit=e=>{
+  e.preventDefault();const f=new FormData(e.target);
+  db.familyMembers={dad:{name:String(f.get("dadName")).trim(),email:String(f.get("dadEmail")).trim().toLowerCase()},mom:{name:String(f.get("momName")).trim(),email:String(f.get("momEmail")).trim().toLowerCase()}};
+  db.householdName=String(f.get("householdName")).trim()||"OUR HOME";
+  save();closeModal();
+ };
+}
 function openGoal(id){let x=(db.goals||[]).find(a=>a.id===id)||{name:"",target:"",saved:""};modal(id?"編輯存款目標":"新增存款目標",`<form id="goalForm"><div class="field"><label>目標名稱</label><input name="name" required value="${esc(x.name)}" placeholder="例如：沖繩旅遊基金"></div><div class="field"><label>目標金額</label><input type="number" name="target" min="0" required value="${esc(x.target)}"></div><div class="field"><label>目前累積金額</label><input type="number" name="saved" min="0" value="${esc(x.saved)}"></div><button class="btn full">儲存目標</button></form>`);$("#goalForm").onsubmit=e=>{e.preventDefault();let o=Object.fromEntries(new FormData(e.target));o.target=Number(o.target);o.saved=Number(o.saved||0);o.id=id||crypto.randomUUID();db.goals=db.goals||[];let i=db.goals.findIndex(a=>a.id===id);if(i>=0)db.goals[i]=o;else db.goals.push(o);save();closeModal()}}
 
 function modal(title,body){$("#modalRoot").innerHTML=`<div class="modalback" onclick="if(event.target===this)closeModal()"><div class="modal"><div class="modalhead">${title}<button class="close" onclick="closeModal()">×</button></div>${body}</div></div>`}
@@ -262,7 +430,7 @@ function moveMonth(n){month=new Date(month.getFullYear(),month.getMonth()+n,1);r
 function del(k,id){if(!confirm("確定要刪除這筆紀錄嗎？"))return;db[k]=db[k].filter(x=>x.id!==id);save()}
 function editCard(i){let c=db.cards[i];modal("編輯信用卡",`<form id="cardForm"><div class="field"><label>卡片顯示名稱</label><input name="name" required value="${esc(c.name)}"></div><div class="field"><label>結帳日</label><input name="close" type="number" min="1" max="31" value="${c.close}"></div><div class="field"><label>繳款日</label><input name="due" type="number" min="1" max="31" value="${c.due}"></div><button class="btn full">儲存</button></form>`);$("#cardForm").onsubmit=e=>{e.preventDefault();let f=new FormData(e.target);db.cards[i]={...c,name:f.get("name"),close:+f.get("close"),due:+f.get("due")};save();closeModal()}}
 function editCats(){modal("編輯收支分類",`<div class="field"><label>支出分類（每行一個）</label><textarea id="exCats">${db.categories.expense.join("\n")}</textarea></div><div class="field"><label>收入分類（每行一個）</label><textarea id="inCats">${db.categories.income.join("\n")}</textarea></div><button class="btn full" onclick="db.categories.expense=$('#exCats').value.split('\\n').map(x=>x.trim()).filter(Boolean);db.categories.income=$('#inCats').value.split('\\n').map(x=>x.trim()).filter(Boolean);save();closeModal()">儲存分類</button>`)}
-function showFirebase(){modal("雲端同步設定",`<div class="notice">目前這個版本先使用本機瀏覽器儲存。你已選擇沿用沖繩網站的 Firebase 專案；下一步會在原專案內為 OUR HOME 建立獨立資料區域，並設定只有家庭成員能讀寫的安全規則。完成前資料不會跨裝置同步。</div><button class="btn full" onclick="closeModal()">知道了</button>`)}
+function showFirebase(){modal("雲端同步設定",`<div class="notice">Google 登入成功不代表雲端同步完成。請另外確認頁面底部的同步狀態；若顯示同步失敗，請檢查 Firebase 授權網域、登入提供者及 Firestore 安全規則。</div><button class="btn full" onclick="closeModal()">知道了</button>`)}
 document.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>{page=b.dataset.page;render()}));
 function goSettings(){page="settings";render()}
 generateDue();render();
