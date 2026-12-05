@@ -210,6 +210,12 @@ onAuthStateChanged(auth,async user=>{
  window.ourHomeLoginState="loading";window.ourHomeLoginEmail=email;updateLoginButton();
  await connectCloud(user);
 });
+// 將模組內需要由一般頁面腳本呼叫的函式／常數公開，避免家庭設定頁出現 ReferenceError。
+window.isAdmin = isAdmin;
+window.ADMIN_EMAIL = ADMIN_EMAIL;
+window.DAD_EMAIL = DAD_EMAIL;
+window.authorizedEmails = authorizedEmails;
+window.refreshJoinRequests = refreshJoinRequests;
 </script>
 
 <script>
