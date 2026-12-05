@@ -29,9 +29,10 @@
 <script type="module">
 import {initializeApp} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js";
 import {getAuth,GoogleAuthProvider,signInWithPopup,onAuthStateChanged,signOut,setPersistence,browserLocalPersistence} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js";
-import {getFirestore,doc,getDoc,getDocFromServer,setDoc,onSnapshot} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
+import {getFirestore,doc,getDoc,getDocFromServer,setDoc,onSnapshot,collection,getDocs,updateDoc} from "https://www.gstatic.com/firebasejs/13.4.0/firebase-firestore.js";
 const firebaseConfig={apiKey:"AIzaSyCp1WRrY3qdobfA3hnlXW3acJIb58tH1w4",authDomain:"our-home-3f2f8.firebaseapp.com",projectId:"our-home-3f2f8",storageBucket:"our-home-3f2f8.firebasestorage.app",messagingSenderId:"547516476322",appId:"1:547516476322:web:62146b5b0f7b2e95bf60fb"};
-const allowed=["zx5319a@gmail.com","oliver60712@gmail.com"];
+const ADMIN_EMAIL="zx5319a@gmail.com",DAD_EMAIL="oliver60712@gmail.com";
+const joinRequestsRef=collection(store,"householdJoinRequests");
 const app=initializeApp(firebaseConfig),auth=getAuth(app),store=getFirestore(app),provider=new GoogleAuthProvider(),ref=doc(store,"households","our-home");
 // 明確使用本機持久登入，讓 iPhone 主畫面 App 關閉再開啟時可恢復登入狀態。
 const authPersistenceReady=setPersistence(auth,browserLocalPersistence);
@@ -62,6 +63,14 @@ const updateLoginButton=()=>{
  b.textContent=window.ourHomeLoginState==="success"?"登入同步成功":window.ourHomeLoginState==="failure"?"登入失敗":window.ourHomeLoginState==="loading"?"登入中…":"Google 登入／同步";
 };
 const status=t=>{const el=document.getElementById("syncStatus");if(el)el.textContent="・"+t};
+const isAdmin=()=>((auth.currentUser?.email||"").toLowerCase()===ADMIN_EMAIL);
+function authorizedEmails(data){const fm=data?.familyMembers||{};const list=Array.isArray(fm.authorizedEmails)?fm.authorizedEmails:[];return [...new Set([ADMIN_EMAIL,DAD_EMAIL,...list.map(x=>String(x).toLowerCase())])]}
+function lockForApproval(message,email){window.ourHomeSyncReady=false;window.ourHomeLoginState="failure";window.ourHomeLoginEmail=email||"";updateLoginButton();const nav=document.querySelector(".tabs");if(nav)nav.style.display="none";const gear=document.querySelector(".brandmark");if(gear)gear.style.display="none";const main=document.getElementById("main");if(main)main.innerHTML=`<section class="section"><div class="eyebrow">OUR HOME MEMBERSHIP</div><div class="h1">家庭帳本加入審核</div><div class="card"><div style="font-size:16px;font-weight:750;margin-bottom:8px">${message}</div><div class="muted">登入帳號：${email||""}</div><p class="muted" style="line-height:1.8">家庭帳本由媽媽統一管理。申請通過後，重新整理頁面即可進入共用帳本。</p><button class="btn full" onclick="window.ourHomeSignOut&&window.ourHomeSignOut()">登出</button></div></section>`;status(message)}
+async function submitJoinRequest(user){const rref=doc(store,"householdJoinRequests",user.uid);const old=await getDoc(rref);const oldData=old.exists()?old.data():{};if(oldData.status==="rejected"){lockForApproval("申請未通過，如需重新申請請聯絡媽媽。",user.email);return}if(oldData.status!=="pending"){await setDoc(rref,{uid:user.uid,email:(user.email||"").toLowerCase(),displayName:user.displayName||"家庭新成員",status:"pending",createdAt:Date.now()},{merge:true})}lockForApproval("申請已送出，等待媽媽審核",user.email)}
+async function refreshJoinRequests(){const host=document.getElementById("joinRequests");if(!host||!isAdmin())return;try{const snap=await getDocs(joinRequestsRef);const pending=snap.docs.map(d=>({id:d.id,...d.data()})).filter(x=>x.status==="pending");host.innerHTML=pending.length?pending.map(x=>`<div class="listitem"><div class="grow"><b>${esc(x.displayName||"新成員")}</b><div class="muted">${esc(x.email||"")}</div></div><div class="actions"><button onclick="window.ourHomeApproveRequest('${x.id}')">同意</button><button onclick="window.ourHomeRejectRequest('${x.id}')">拒絕</button></div></div>`).join(""):'<div class="muted">目前沒有待審核申請。</div>'}catch(e){host.textContent="讀取申請失敗："+(e.code||e.message)}}
+window.ourHomeApproveRequest=async uid=>{if(!isAdmin())return alert("只有媽媽可以審核家庭成員。");try{const rr=doc(store,"householdJoinRequests",uid),rs=await getDoc(rr);if(!rs.exists())throw new Error("找不到申請");const req=rs.data();const fm={...(db.familyMembers||{}),members:[...(db.familyMembers?.members||[])]};if(!fm.members.some(m=>m.uid===uid))fm.members.push({uid,email:req.email,name:req.displayName||"家庭成員",approvedAt:Date.now()});fm.authorizedEmails=[...new Set([...authorizedEmails(db),String(req.email||"").toLowerCase()])];db.familyMembers=fm;localStorage.setItem("ourhome-data-v2",JSON.stringify(db));await writeHouseholdData(db,auth.currentUser);await updateDoc(rr,{status:"approved",reviewedAt:Date.now(),reviewedBy:ADMIN_EMAIL});render();setTimeout(refreshJoinRequests,0);alert("已核准加入家庭。");}catch(e){alert("核准失敗："+(e.code||e.message));console.error(e)}};
+window.ourHomeRejectRequest=async uid=>{if(!isAdmin())return alert("只有媽媽可以審核家庭成員。");if(!confirm("確定拒絕這位成員的加入申請嗎？"))return;try{await updateDoc(doc(store,"householdJoinRequests",uid),{status:"rejected",reviewedAt:Date.now(),reviewedBy:ADMIN_EMAIL});await refreshJoinRequests()}catch(e){alert("拒絕失敗："+(e.code||e.message))}};
+window.ourHomeRemoveMember=async uid=>{if(!isAdmin())return alert("只有媽媽可以管理家庭成員。");if(!confirm("確定移除此家庭成員？移除後對方將無法再讀取家庭帳本。"))return;const fm={...(db.familyMembers||{}),members:(db.familyMembers?.members||[]).filter(m=>m.uid!==uid)};const removed=(db.familyMembers?.members||[]).find(m=>m.uid===uid);fm.authorizedEmails=(db.familyMembers?.authorizedEmails||[]).filter(e=>e!==removed?.email);db.familyMembers=fm;localStorage.setItem("ourhome-data-v2",JSON.stringify(db));try{await writeHouseholdData(db,auth.currentUser);render()}catch(e){alert("移除失敗："+(e.code||e.message))}};
 function showAuthError(e){const code=e?.code||"unknown";console.error("OUR HOME Google sign-in error",e);let msg=code;
  if(code==="auth/popup-blocked")msg="登入視窗遭瀏覽器封鎖，請允許彈出式視窗後再試";
  else if(code==="auth/popup-closed-by-user")msg="登入視窗已關閉，請重新登入";
@@ -72,40 +81,53 @@ function showAuthError(e){const code=e?.code||"unknown";console.error("OUR HOME 
  window.ourHomeLoginState="failure";window.ourHomeLoginFailureSticky=true;window.ourHomeLoginEmail="";window.ourHomeSyncReady=false;updateLoginButton();status("登入失敗："+msg);alert("OUR HOME 登入失敗\n"+msg+"\n錯誤代碼："+code);
 }
 // 以紀錄 ID 合併兩支手機的新增資料，避免其中一支尚未上傳的紀錄被另一支覆蓋。
-function mergeRecordArrays(cloudList,localList){
- const out=[],seen=new Set();
- const add=(item,preferExisting)=>{
-  let key=item&&item.id!=null?"id:"+String(item.id):"json:"+JSON.stringify(item);
-  if(seen.has(key)){
-   if(!preferExisting){const i=out.findIndex(x=>(x&&x.id!=null?"id:"+String(x.id):"json:"+JSON.stringify(x))===key);if(i>=0)out[i]=item;}
-   return;
-  }
-  seen.add(key);out.push(item);
- };
- // 雲端版本優先保留同一筆 ID 的內容；本機獨有的新紀錄會補進來。
- (Array.isArray(cloudList)?cloudList:[]).forEach(x=>add(x,true));
- (Array.isArray(localList)?localList:[]).forEach(x=>add(x,true));
+const DELETED_RECORDS_KEY="ourhome-deleted-records-v1";
+function readDeletedRecords(){try{return JSON.parse(localStorage.getItem(DELETED_RECORDS_KEY)||"{}")}catch{return {}}}
+function mergeDeletedRecords(a={},b={}){
+ const out={};
+ for(const source of [a||{},b||{}]) for(const [collection,ids] of Object.entries(source)){
+  out[collection]=out[collection]||{};
+  for(const [id,stamp] of Object.entries(ids||{}))out[collection][id]=Math.max(Number(out[collection][id]||0),Number(stamp||0));
+ }
  return out;
 }
-function mergeHouseholdData(cloudData,localData){
+function storeDeletedRecords(value){localStorage.setItem(DELETED_RECORDS_KEY,JSON.stringify(value||{}));}
+window.ourHomeMarkDeleted=(collection,id)=>{
+ const deleted=readDeletedRecords();deleted[collection]=deleted[collection]||{};deleted[collection][String(id)]=Date.now();storeDeletedRecords(deleted);
+};
+function mergeRecordArrays(cloudList,localList,deletedIds={}){
+ const out=[],index=new Map(),isDeleted=item=>item&&item.id!=null&&Object.prototype.hasOwnProperty.call(deletedIds,String(item.id));
+ const add=item=>{
+  if(!item||isDeleted(item))return;
+  const key=item.id!=null?"id:"+String(item.id):"json:"+JSON.stringify(item);
+  if(!index.has(key)){index.set(key,out.length);out.push(item);return;}
+  const at=index.get(key),old=out[at];
+  if(Number(item.updatedAt||0)>Number(old.updatedAt||0))out[at]=item;
+ };
+ (Array.isArray(cloudList)?cloudList:[]).forEach(add);
+ (Array.isArray(localList)?localList:[]).forEach(add);
+ return out;
+}
+function mergeHouseholdData(cloudData,localData,deletedRecords=readDeletedRecords()){
  const merged={...(cloudData||{}),...(localData||{})};
  const arrayKeys=["transactions","shopping","events","baby","goals","recurringRules"];
- arrayKeys.forEach(k=>{if(Array.isArray(cloudData?.[k])||Array.isArray(localData?.[k]))merged[k]=mergeRecordArrays(cloudData?.[k],localData?.[k]);});
+ arrayKeys.forEach(k=>{if(Array.isArray(cloudData?.[k])||Array.isArray(localData?.[k]))merged[k]=mergeRecordArrays(cloudData?.[k],localData?.[k],deletedRecords[k]||{});});
  const cloudFund=cloudData?.childFund||{},localFund=localData?.childFund||{};
  merged.childFund={...cloudFund,...localFund};
- ["gifts","transfers","uses"].forEach(k=>{if(Array.isArray(cloudFund[k])||Array.isArray(localFund[k]))merged.childFund[k]=mergeRecordArrays(cloudFund[k],localFund[k]);});
+ ["gifts","transfers","uses"].forEach(k=>{if(Array.isArray(cloudFund[k])||Array.isArray(localFund[k]))merged.childFund[k]=mergeRecordArrays(cloudFund[k],localFund[k],deletedRecords["childFund."+k]||{});});
  merged.cardDeposits={...(cloudData?.cardDeposits||{}),...(localData?.cardDeposits||{})};
  return merged;
 }
 function stableStringify(value){if(Array.isArray(value))return "["+value.map(stableStringify).join(",")+"]";if(value&&typeof value==="object")return "{"+Object.keys(value).sort().map(k=>JSON.stringify(k)+":"+stableStringify(value[k])).join(",")+"}";return JSON.stringify(value)}
 function sameData(a,b){try{return stableStringify(a)===stableStringify(b)}catch{return false}}
 let localDirty=false,cloudWriteInProgress=false,lastCloudUpdatedAt=0;
-async function writeHouseholdData(data,user){
+async function writeHouseholdData(data,user,deletedRecords=readDeletedRecords()){
  const payload=JSON.parse(JSON.stringify(data||{}));
+ const deletedPayload=JSON.parse(JSON.stringify(deletedRecords||{}));
  cloudWriteInProgress=true;
  try{
   const updatedAt=Date.now();
-  await setDoc(ref,{data:payload,updatedAt,updatedBy:user?.email||auth.currentUser?.email||""},{merge:true});
+  await setDoc(ref,{data:payload,deletedRecords:deletedPayload,updatedAt,updatedBy:user?.email||auth.currentUser?.email||""},{merge:true});
   lastCloudUpdatedAt=Math.max(lastCloudUpdatedAt,updatedAt);
   return payload;
  }finally{cloudWriteInProgress=false;}
@@ -120,32 +142,15 @@ window.ourHomeCloudSave=(data)=>{
   const user=auth.currentUser;
   if(!user||!window.ourHomeSyncReady)return;
   try{
-   await writeHouseholdData(payload,user);
+   await writeHouseholdData(payload,user,readDeletedRecords());
    const current=JSON.parse(localStorage.getItem("ourhome-data-v2")||"{}");
    if(sameData(current,payload))localDirty=false;
    status("登入同步成功・雲端已更新");
   }catch(e){status("登入成功・雲端同步失敗："+(e.code||"請檢查權限"));console.error("OUR HOME save error",e);}
  },450);
 };
-window.ourHomeSignIn=()=>{
- window.ourHomeLoginFailureSticky=false;window.ourHomeLoginState="loading";window.ourHomeSyncReady=false;updateLoginButton();
- status("正在開啟 Google 登入…");
- // 持久登入設定於頁面載入時啟動；登入成功後由 Firebase 狀態監聽器接手同步。
- authPersistenceReady.then(()=>signInWithPopup(auth,provider)).then(async result=>{
-   const user=result.user;
-   const email=(user.email||"").toLowerCase();
-   if(!user.emailVerified||!allowed.includes(email)){
-     window.ourHomeLoginState="failure";window.ourHomeLoginFailureSticky=true;window.ourHomeLoginEmail="";window.ourHomeSyncReady=false;updateLoginButton();status("登入失敗・帳號未授權");
-     await signOut(auth);
-     alert("此 Google 帳號未獲家庭帳本授權。請使用已授權的家庭 Google 帳號登入。");
-     return;
-   }
-   window.ourHomeLoginState="loading";window.ourHomeLoginEmail=email;updateLoginButton();
-   status("Google 登入成功・正在載入雲端資料…");
-   await connectCloud(user);
- }).catch(showAuthError);
-};
-window.ourHomeSignOut=()=>{window.ourHomeLoginFailureSticky=false;window.ourHomeLoginState="idle";window.ourHomeLoginEmail="";window.ourHomeSyncReady=false;localDirty=false;updateLoginButton();return signOut(auth).catch(showAuthError)};
+window.ourHomeSignIn=()=>{window.ourHomeLoginFailureSticky=false;window.ourHomeLoginState="loading";window.ourHomeSyncReady=false;updateLoginButton();status("正在開啟 Google 登入…");authPersistenceReady.then(()=>signInWithPopup(auth,provider)).catch(showAuthError)};
+window.ourHomeSignOut=()=>{window.ourHomeLoginFailureSticky=false;window.ourHomeLoginState="idle";window.ourHomeLoginEmail="";window.ourHomeSyncReady=false;localDirty=false;updateLoginButton();return signOut(auth).then(()=>{const nav=document.querySelector(".tabs"),gear=document.querySelector(".brandmark");if(nav)nav.style.display="";if(gear)gear.style.display="";if(typeof render==="function")render()}).catch(showAuthError)};
 function hasUserRecords(data){
  if(!data||typeof data!=="object")return false;
  return ["transactions","shopping","events","baby","goals","recurringRules"].some(k=>Array.isArray(data[k])&&data[k].length>0)
@@ -153,84 +158,44 @@ function hasUserRecords(data){
 }
 async function connectCloud(user){
  if(connectingUid===user.uid)return;
+ // 媽媽是唯一管理者；其他帳號必須先取得媽媽核准。
+ if(!user.emailVerified){lockForApproval("請使用已驗證電子郵件的 Google 帳號。",user.email);return}
+ if(!isAdmin()){
+  try{const accessSnap=await getDocFromServer(ref);const accessData=accessSnap.exists()?accessSnap.data().data||{}:{};if(!accessSnap.exists()||!authorizedEmails(accessData).includes((user.email||"").toLowerCase())){await submitJoinRequest(user);return}}
+  catch(e){lockForApproval("目前無法確認家庭授權，請稍後再試。",user.email);status("授權確認失敗："+(e.code||e.message));return}
+ }
  connectingUid=user.uid;
  window.ourHomeSyncReady=false;
  status("已登入・正在安全載入家庭雲端資料…");
  try{
-   // 先讀取伺服器資料，不用可能過期的本機快取作為第一次同步依據。
-   const snap=await getDocFromServer(ref);
-   const localData=JSON.parse(localStorage.getItem("ourhome-data-v2")||"{}");
-   if(snap.exists()&&snap.data().data&&typeof snap.data().data==="object"){
-     const cloudData=snap.data().data;
-     lastCloudUpdatedAt=Number(snap.data().updatedAt||0);
-     const localHas=hasUserRecords(localData),cloudHas=hasUserRecords(cloudData);
-     if(localHas&&!cloudHas){
-       // 本機有紀錄、雲端是空帳本：先上傳本機，絕不以空雲端覆蓋本機。
-       await writeHouseholdData(localData,user);
-     }else if(cloudHas&&!localHas){
-       applyingCloud=true;try{applyCloudSnapshot(JSON.stringify(cloudData))}finally{applyingCloud=false;}
-     }else if(localHas&&cloudHas){
-       const merged=mergeHouseholdData(cloudData,localData);
-       if(!sameData(merged,cloudData))await writeHouseholdData(merged,user);
-       if(!sameData(merged,localData)){applyingCloud=true;try{applyCloudSnapshot(JSON.stringify(merged))}finally{applyingCloud=false;}}
-     }else if(!sameData(localData,cloudData)){
-       // 兩邊都沒有帳目時保留預設欄位，並補齊雲端缺少的結構。
-       const merged=mergeHouseholdData(cloudData,localData);
-       if(!sameData(merged,cloudData))await writeHouseholdData(merged,user);
-       if(!sameData(merged,localData)){applyingCloud=true;try{applyCloudSnapshot(JSON.stringify(merged))}finally{applyingCloud=false;}}
-     }
-   }else{
-     // 第一次建立家庭文件：以目前本機預設資料初始化。
-     await writeHouseholdData(localData,user);
-   }
-   if(unsubscribe)unsubscribe();
-   unsubscribe=onSnapshot(ref,{includeMetadataChanges:true},snapShot=>{
-     // Firebase 先送出的本機快取快照可能過期；只採用伺服器確認後的版本。
-     if(snapShot.metadata?.fromCache)return;
-     if(!snapShot.exists()||!snapShot.data().data)return;
-     const remote=snapShot.data();
-     const remoteUpdatedAt=Number(remote.updatedAt||0);
-     if(remoteUpdatedAt&&remoteUpdatedAt<lastCloudUpdatedAt)return;
-     lastCloudUpdatedAt=Math.max(lastCloudUpdatedAt,remoteUpdatedAt);
-     const cloudData=remote.data;
-     const currentData=JSON.parse(localStorage.getItem("ourhome-data-v2")||"{}");
-     if(sameData(cloudData,currentData))return;
-     const localHas=hasUserRecords(currentData),cloudHas=hasUserRecords(cloudData);
-     if(localDirty){
-       // 本機有尚未完成的寫入時，合併兩邊新增紀錄，再回寫雲端。
-       const merged=mergeHouseholdData(cloudData,currentData);
-       applyingCloud=true;try{applyCloudSnapshot(JSON.stringify(merged))}finally{applyingCloud=false;}
-       if(!sameData(merged,cloudData))writeHouseholdData(merged,auth.currentUser).then(()=>{localDirty=false}).catch(e=>{console.error(e);status("登入成功・雲端同步失敗");});
-       else localDirty=false;
-       return;
-     }
-     if(localHas&&!cloudHas){
-       // 防止雲端空快照把本機帳本清空。
-       writeHouseholdData(currentData,auth.currentUser).catch(e=>{console.error(e);status("登入成功・雲端同步失敗");});
-       return;
-     }
-     if(localHas&&cloudHas){
-       const merged=mergeHouseholdData(cloudData,currentData);
-       if(!sameData(merged,cloudData))writeHouseholdData(merged,auth.currentUser).catch(e=>console.error(e));
-       if(!sameData(merged,currentData)){applyingCloud=true;try{applyCloudSnapshot(JSON.stringify(merged))}finally{applyingCloud=false;}}
-       return;
-     }
-     applyingCloud=true;try{applyCloudSnapshot(JSON.stringify(cloudData))}finally{applyingCloud=false;}
-   },e=>{console.error("Firestore listener error",e);status("登入成功・雲端監聽失敗："+(e.code||"請檢查權限"));});
-   window.ourHomeLoginState="success";
-   window.ourHomeLoginEmail=(user.email||"").toLowerCase();
-   window.ourHomeSyncReady=true;
-   updateLoginButton();
-   status("登入同步成功・"+user.email);
- }catch(e){
-   connectingUid=null;
-   window.ourHomeLoginState="success";
-   window.ourHomeLoginEmail=(user.email||"").toLowerCase();
-   window.ourHomeSyncReady=false;
-   updateLoginButton();
-   console.error("Firestore connection error",e);
-   status("登入成功・雲端同步失敗："+(e.code||e.message));
- }
+  const snap=await getDocFromServer(ref);
+  const localData=JSON.parse(localStorage.getItem("ourhome-data-v2")||"{}");
+  const cloudDoc=snap.exists()?snap.data():{};
+  const cloudData=cloudDoc.data&&typeof cloudDoc.data==="object"?cloudDoc.data:{};
+  const deleted=mergeDeletedRecords(cloudDoc.deletedRecords||{},readDeletedRecords());
+  storeDeletedRecords(deleted);
+  lastCloudUpdatedAt=Number(cloudDoc.updatedAt||0);
+  const merged=mergeHouseholdData(cloudData,localData,deleted);
+  if(!snap.exists()||!sameData(merged,cloudData)||!sameData(deleted,cloudDoc.deletedRecords||{}))await writeHouseholdData(merged,user,deleted);
+  if(!sameData(merged,localData)){applyingCloud=true;try{applyCloudSnapshot(JSON.stringify(merged))}finally{applyingCloud=false;}}
+  if(unsubscribe)unsubscribe();
+  unsubscribe=onSnapshot(ref,{includeMetadataChanges:true},snapShot=>{
+   if(snapShot.metadata?.fromCache||!snapShot.exists()||!snapShot.data().data)return;
+   const remote=snapShot.data(),remoteUpdatedAt=Number(remote.updatedAt||0);
+   if(remoteUpdatedAt&&remoteUpdatedAt<lastCloudUpdatedAt)return;
+   lastCloudUpdatedAt=Math.max(lastCloudUpdatedAt,remoteUpdatedAt);
+   const currentData=JSON.parse(localStorage.getItem("ourhome-data-v2")||"{}");
+   const combinedDeleted=mergeDeletedRecords(remote.deletedRecords||{},readDeletedRecords());
+   storeDeletedRecords(combinedDeleted);
+   const combined=mergeHouseholdData(remote.data,currentData,combinedDeleted);
+   const dataChanged=!sameData(combined,currentData);
+   const cloudChanged=!sameData(combined,remote.data)||!sameData(combinedDeleted,remote.deletedRecords||{});
+   if(dataChanged){applyingCloud=true;try{applyCloudSnapshot(JSON.stringify(combined))}finally{applyingCloud=false;}}
+   if(cloudChanged){writeHouseholdData(combined,auth.currentUser,combinedDeleted).then(()=>{localDirty=false}).catch(e=>{console.error(e);status("登入成功・雲端同步失敗");});}
+   else if(!dataChanged)localDirty=false;
+  },e=>{console.error("Firestore listener error",e);status("登入成功・雲端監聽失敗："+(e.code||"請檢查權限"));});
+  window.ourHomeLoginState="success";window.ourHomeLoginEmail=(user.email||"").toLowerCase();window.ourHomeSyncReady=true;updateLoginButton();status("登入同步成功・"+user.email);connectingUid=null;
+ }catch(e){connectingUid=null;window.ourHomeLoginState="success";window.ourHomeLoginEmail=(user.email||"").toLowerCase();window.ourHomeSyncReady=false;updateLoginButton();console.error("Firestore connection error",e);status("登入成功・雲端同步失敗："+(e.code||e.message));}
 }
 onAuthStateChanged(auth,async user=>{
  try{await authPersistenceReady;}catch(e){showAuthError(e);return;}
@@ -240,11 +205,8 @@ onAuthStateChanged(auth,async user=>{
   return;
  }
  const email=(user.email||"").toLowerCase();
- if(!user.emailVerified||!allowed.includes(email)){
-  window.ourHomeLoginState="failure";window.ourHomeLoginFailureSticky=true;window.ourHomeLoginEmail="";window.ourHomeSyncReady=false;updateLoginButton();status("登入失敗・帳號未授權");
-  await signOut(auth);alert("此 Google 帳號未獲家庭帳本授權。請使用已授權的家庭 Google 帳號登入。");return;
- }
- // Firebase 會自動恢復已保存的登入憑證；不需每次重開 App 再手動登入。
+ if(!user.emailVerified){lockForApproval("請使用已驗證電子郵件的 Google 帳號。",email);return}
+ // Firebase 會自動恢復登入；非管理者必須先通過家庭成員審核。
  window.ourHomeLoginState="loading";window.ourHomeLoginEmail=email;updateLoginButton();
  await connectCloud(user);
 });
@@ -258,14 +220,14 @@ const DEFAULT_CARDS=[
 {name:"妤｜富邦",holder:"妤",bank:"富邦",close:8,due:24},
 {name:"妤｜中信",holder:"妤",bank:"中國信託",close:5,due:23}
 ];
-const blank=()=>({transactions:[],shopping:[],events:[],cards:DEFAULT_CARDS,categories:DEFAULT_CATS,goals:[],baby:[],familyMembers:{dad:{name:"爸爸",email:"oliver60712@gmail.com"},mom:{name:"媽媽",email:"zx5319a@gmail.com"}},householdName:"OUR HOME",settings:{startDay:10,endDay:9}});
+const blank=()=>({transactions:[],shopping:[],events:[],cards:DEFAULT_CARDS,categories:DEFAULT_CATS,goals:[],baby:[],familyMembers:{dad:{name:"爸爸",email:"oliver60712@gmail.com"},mom:{name:"媽媽",email:"zx5319a@gmail.com"},members:[],authorizedEmails:["zx5319a@gmail.com","oliver60712@gmail.com"]},householdName:"OUR HOME",settings:{startDay:10,endDay:9}});
 let db=load();
 // Firebase 雲端資料載入時直接更新畫面，不使用 location.reload()，避免 iPhone 登入狀態中斷。
 window.ourHomeApplyCloudData=(raw)=>{
  try{
   const incoming=JSON.parse(raw);
   db={...blank(),...incoming,
-   familyMembers:incoming.familyMembers||blank().familyMembers,
+   familyMembers:{...blank().familyMembers,...(incoming.familyMembers||{}),members:incoming.familyMembers?.members||[],authorizedEmails:incoming.familyMembers?.authorizedEmails||["zx5319a@gmail.com","oliver60712@gmail.com"]},
    householdName:incoming.householdName||"OUR HOME",
    childFund:incoming.childFund||{gifts:[],transfers:[],uses:[]},
    recurringRules:incoming.recurringRules||[],
@@ -280,7 +242,7 @@ function load(){
     if(saved){
       const existing=JSON.parse(saved);
       return {...blank(),...existing,
-        familyMembers:existing.familyMembers||blank().familyMembers,
+        familyMembers:{...blank().familyMembers,...(existing.familyMembers||{}),members:existing.familyMembers?.members||[],authorizedEmails:existing.familyMembers?.authorizedEmails||["zx5319a@gmail.com","oliver60712@gmail.com"]},
         householdName:existing.householdName||"OUR HOME",
         childFund:existing.childFund||{gifts:[],transfers:[],uses:[]},
         recurringRules:existing.recurringRules||[],
@@ -395,20 +357,21 @@ function removeRule(id){if(!confirm("刪除循環設定？過去紀錄會保留�
 function nextOccurrence(r){let d=new Date(r.lastGenerated+"T12:00:00");if(r.frequency==="monthly"){let y=d.getFullYear(),m=d.getMonth()+1,day=Number(r.template.date.slice(8,10));return new Date(y,m,Math.min(day,new Date(y,m+1,0).getDate())).toLocaleDateString("en-CA")}return new Date(d.getFullYear()+1,d.getMonth(),d.getDate()).toLocaleDateString("en-CA")}
 function generateDue(){let today=new Date().toLocaleDateString("en-CA"),changed=false;(db.recurringRules||[]).forEach(r=>{if(!r.active)return;let guard=0;while(guard++<240){let next=nextOccurrence(r);if(next>today)break;r.lastGenerated=next;changed=true;if((r.skipped||[]).includes(next))continue;let exists=db.transactions.some(t=>t.recurringRuleId===r.id&&t.date===next);if(!exists){db.transactions.push({...r.template,id:crypto.randomUUID(),date:next,recurringRuleId:r.id,generated:true});changed=true;}}});if(changed){localStorage.setItem("ourhome-data-v2",JSON.stringify(db));if(window.ourHomeCloudSave)window.ourHomeCloudSave(db)}}
 
-function settings(){return `<section class="section"><div class="eyebrow">FAMILY SETTINGS</div><div class="h1">家庭設定</div><div class="sub">集中管理家庭帳本與共用資料。</div><div class="card"><div class="settingsrow"><div class="row between"><b>家庭成員</b><button class="btn small ghost" onclick="editFamilyMembers()">編輯</button></div><div class="muted">${esc(db.familyMembers?.dad?.name||"爸爸")}、${esc(db.familyMembers?.mom?.name||"媽媽")}｜2 位家庭成員</div><div class="muted">家庭帳本：${esc(db.householdName||"OUR HOME")}</div></div><div class="settingsrow"><b>帳務週期</b><div class="muted">每月 10 日至次月 9 日</div></div><div class="settingsrow"><b>信用卡管理</b>${db.cards.map((c,i)=>`<div class="listitem"><div class="grow"><b>${esc(c.name)}</b><div class="muted">結帳 ${c.close} 日・繳款 ${c.due} 日</div></div><button class="btn small ghost" onclick="editCard(${i})">編輯</button></div>`).join("")}</div><div class="settingsrow"><div class="row between"><b>收支分類</b><button class="btn small ghost" onclick="editCats()">編輯分類</button></div><div class="muted">支出：${db.categories.expense.join("、")}</div><div class="muted">收入：${db.categories.income.join("、")}</div></div><div class="settingsrow"><div class="row between"><b>家庭存款目標</b><button class="btn small ghost" onclick="openGoal()">＋ 新增目標</button></div>${(db.goals||[]).map((g,i)=>`<div class="listitem"><div class="grow"><b>${esc(g.name)}</b><div class="muted">目標 $${money(g.target)} · 已存 $${money(g.saved)}</div><div class="progress"><i style="width:${Math.min(100,g.target?g.saved/g.target*100:0)}%"></i></div></div><div class="actions"><button onclick="openGoal('${g.id}')">編輯</button><button onclick="del('goals','${g.id}')">刪除</button></div></div>`).join("")||'<div class="muted" style="padding:10px 0">例如：沖繩旅遊基金、緊急預備金、忻翰成長基金。</div>'}</div><div class="settingsrow"><b>固定收支管理</b>`+recurringManagement()+`</div><div class="settingsrow"><b>雲端同步與系統</b><div class="muted">登入狀態與雲端同步狀態分開顯示；重新開啟主畫面 App 時會自動恢復已登入的帳號。</div><div class="row" style="gap:8px;flex-wrap:wrap"><button id="googleLoginButton" class="btn small secondary" onclick="window.ourHomeSignIn&&window.ourHomeSignIn()">${window.ourHomeLoginState==="success"?"登入同步成功":window.ourHomeLoginState==="failure"?"登入失敗":window.ourHomeLoginState==="loading"?"登入中…":"Google 登入／同步"}</button><button class="btn small ghost" onclick="window.ourHomeSignOut&&window.ourHomeSignOut()">登出</button></div></div></div><div class="notice">尚未登入時資料只保存在這台裝置；登入授權家庭 Google 帳號後才會同步至共用雲端帳本。</div></section>`}
+function settings(){return `<section class="section"><div class="eyebrow">FAMILY SETTINGS</div><div class="h1">家庭設定</div><div class="sub">集中管理家庭帳本與共用資料。</div><div class="card"><div class="settingsrow"><div class="row between"><b>家庭成員與權限</b>${isAdmin()?'<button class="btn small ghost" onclick="editFamilyMembers()">編輯</button>':'<span class="pill">一般成員</span>'}</div><div class="muted">主要管理者：媽媽（${ADMIN_EMAIL}）</div><div class="muted">${esc(db.familyMembers?.dad?.name||"爸爸")}、${esc(db.familyMembers?.mom?.name||"媽媽")}及 ${(db.familyMembers?.members||[]).length} 位其他成員</div>${(db.familyMembers?.members||[]).map(m=>`<div class="listitem"><div class="grow"><b>${esc(m.name||"家庭成員")}</b><div class="muted">${esc(m.email||"")}</div></div>${isAdmin()?`<button class="btn small ghost" onclick="window.ourHomeRemoveMember('${m.uid}')">移除</button>`:''}</div>`).join("")}<div class="muted">家庭帳本：${esc(db.householdName||"OUR HOME")}</div></div>${isAdmin()?'<div class="settingsrow"><b>待審核加入申請</b><div id="joinRequests" class="muted" style="margin-top:8px">正在載入申請…</div></div>':''}<div class="settingsrow"><b>帳務週期</b><div class="muted">每月 10 日至次月 9 日</div></div><div class="settingsrow"><b>信用卡管理</b>${db.cards.map((c,i)=>`<div class="listitem"><div class="grow"><b>${esc(c.name)}</b><div class="muted">結帳 ${c.close} 日・繳款 ${c.due} 日</div></div><button class="btn small ghost" onclick="editCard(${i})">編輯</button></div>`).join("")}</div><div class="settingsrow"><div class="row between"><b>收支分類</b><button class="btn small ghost" onclick="editCats()">編輯分類</button></div><div class="muted">支出：${db.categories.expense.join("、")}</div><div class="muted">收入：${db.categories.income.join("、")}</div></div><div class="settingsrow"><div class="row between"><b>家庭存款目標</b><button class="btn small ghost" onclick="openGoal()">＋ 新增目標</button></div>${(db.goals||[]).map((g,i)=>`<div class="listitem"><div class="grow"><b>${esc(g.name)}</b><div class="muted">目標 $${money(g.target)} · 已存 $${money(g.saved)}</div><div class="progress"><i style="width:${Math.min(100,g.target?g.saved/g.target*100:0)}%"></i></div></div><div class="actions"><button onclick="openGoal('${g.id}')">編輯</button><button onclick="del('goals','${g.id}')">刪除</button></div></div>`).join("")||'<div class="muted" style="padding:10px 0">例如：沖繩旅遊基金、緊急預備金、忻翰成長基金。</div>'}</div><div class="settingsrow"><b>固定收支管理</b>`+recurringManagement()+`</div><div class="settingsrow"><b>雲端同步與系統</b><div class="muted">登入狀態與雲端同步狀態分開顯示；重新開啟主畫面 App 時會自動恢復已登入的帳號。</div><div class="row" style="gap:8px;flex-wrap:wrap"><button id="googleLoginButton" class="btn small secondary" onclick="window.ourHomeSignIn&&window.ourHomeSignIn()">${window.ourHomeLoginState==="success"?"登入同步成功":window.ourHomeLoginState==="failure"?"登入失敗":window.ourHomeLoginState==="loading"?"登入中…":"Google 登入／同步"}</button><button class="btn small ghost" onclick="window.ourHomeSignOut&&window.ourHomeSignOut()">登出</button></div></div></div><div class="notice">尚未登入時資料只保存在這台裝置；登入授權家庭 Google 帳號後才會同步至共用雲端帳本。</div></section>`}
 function editFamilyMembers(){
+ if(!isAdmin()){alert("只有媽媽可以管理家庭成員。");return}
  const fm=db.familyMembers||{dad:{name:"爸爸",email:"oliver60712@gmail.com"},mom:{name:"媽媽",email:"zx5319a@gmail.com"}};
  modal("編輯家庭成員",`<form id="familyForm">
  <div class="field"><label>爸爸｜顯示名稱</label><input name="dadName" required maxlength="20" value="${esc(fm.dad?.name||"爸爸")}"></div>
- <div class="field"><label>爸爸｜Google 帳號</label><input name="dadEmail" type="email" required value="${esc(fm.dad?.email||"oliver60712@gmail.com")}"></div>
+ <div class="field"><label>爸爸｜Google 帳號</label><input name="dadEmail" type="email" required readonly value="${esc(fm.dad?.email||"oliver60712@gmail.com")}"></div>
  <div class="field"><label>媽媽｜顯示名稱</label><input name="momName" required maxlength="20" value="${esc(fm.mom?.name||"媽媽")}"></div>
- <div class="field"><label>媽媽｜Google 帳號</label><input name="momEmail" type="email" required value="${esc(fm.mom?.email||"zx5319a@gmail.com")}"></div>
+ <div class="field"><label>媽媽｜Google 帳號</label><input name="momEmail" type="email" required readonly value="${esc(fm.mom?.email||"zx5319a@gmail.com")}"></div>
  <div class="field"><label>家庭帳本名稱</label><input name="householdName" required maxlength="30" value="${esc(db.householdName||"OUR HOME")}"></div>
  <div class="notice">提醒：修改 Google 帳號欄位只會更新帳本顯示資料；若真的更換登入帳號，還需要同步更新 Firebase 授權名單與 Firestore 安全規則，否則新帳號仍無法登入同步。</div>
  <button class="btn full" style="margin-top:12px">儲存設定</button></form>`);
  $("#familyForm").onsubmit=e=>{
   e.preventDefault();const f=new FormData(e.target);
-  db.familyMembers={dad:{name:String(f.get("dadName")).trim(),email:String(f.get("dadEmail")).trim().toLowerCase()},mom:{name:String(f.get("momName")).trim(),email:String(f.get("momEmail")).trim().toLowerCase()}};
+  db.familyMembers={...(db.familyMembers||{}),dad:{name:String(f.get("dadName")).trim(),email:DAD_EMAIL},mom:{name:String(f.get("momName")).trim(),email:ADMIN_EMAIL},members:db.familyMembers?.members||[],authorizedEmails:authorizedEmails(db)};
   db.householdName=String(f.get("householdName")).trim()||"OUR HOME";
   save();closeModal();
  };
@@ -427,12 +390,12 @@ function toggleShop(id,v){let x=db.shopping.find(x=>x.id===id);x.done=v;save()}
 function openEvent(id){let x=db.events.find(x=>x.id===id)||{title:"",date:new Date().toLocaleDateString('en-CA'),type:"寶寶",note:""};let currentType=eventTypeName(x.type);modal(id?"編輯行程":"新增家庭行程",`<form id="eventForm"><div class="field"><label>行程名稱</label><input name="title" required value="${esc(x.title)}"></div><div class="field"><label>事件類型</label><select name="type">${["爸爸","媽媽","寶寶","家庭","其他"].map(v=>`<option ${v===currentType?"selected":""}>${v}</option>`).join("")}</select></div><div class="field"><label>日期</label><input type="date" name="date" required value="${esc(x.date)}"></div><div class="field"><label>備註</label><textarea name="note">${esc(x.note||"")}</textarea></div><button class="btn full">儲存行程</button></form>`);$("#eventForm").onsubmit=e=>{e.preventDefault();let o=Object.fromEntries(new FormData(e.target));o.id=id||crypto.randomUUID();let i=db.events.findIndex(a=>a.id===id);if(i>=0)db.events[i]=o;else db.events.push(o);save();closeModal()}}
 function selectDate(d){openEvent();$("#eventForm [name=date]").value=d}
 function moveMonth(n){month=new Date(month.getFullYear(),month.getMonth()+n,1);render()}
-function del(k,id){if(!confirm("確定要刪除這筆紀錄嗎？"))return;db[k]=db[k].filter(x=>x.id!==id);save()}
+function del(k,id){if(!confirm("確定要刪除這筆紀錄嗎？"))return;if(window.ourHomeMarkDeleted)window.ourHomeMarkDeleted(k,id);db[k]=db[k].filter(x=>x.id!==id);save()}
 function editCard(i){let c=db.cards[i];modal("編輯信用卡",`<form id="cardForm"><div class="field"><label>卡片顯示名稱</label><input name="name" required value="${esc(c.name)}"></div><div class="field"><label>結帳日</label><input name="close" type="number" min="1" max="31" value="${c.close}"></div><div class="field"><label>繳款日</label><input name="due" type="number" min="1" max="31" value="${c.due}"></div><button class="btn full">儲存</button></form>`);$("#cardForm").onsubmit=e=>{e.preventDefault();let f=new FormData(e.target);db.cards[i]={...c,name:f.get("name"),close:+f.get("close"),due:+f.get("due")};save();closeModal()}}
 function editCats(){modal("編輯收支分類",`<div class="field"><label>支出分類（每行一個）</label><textarea id="exCats">${db.categories.expense.join("\n")}</textarea></div><div class="field"><label>收入分類（每行一個）</label><textarea id="inCats">${db.categories.income.join("\n")}</textarea></div><button class="btn full" onclick="db.categories.expense=$('#exCats').value.split('\\n').map(x=>x.trim()).filter(Boolean);db.categories.income=$('#inCats').value.split('\\n').map(x=>x.trim()).filter(Boolean);save();closeModal()">儲存分類</button>`)}
 function showFirebase(){modal("雲端同步設定",`<div class="notice">Google 登入成功不代表雲端同步完成。請另外確認頁面底部的同步狀態；若顯示同步失敗，請檢查 Firebase 授權網域、登入提供者及 Firestore 安全規則。</div><button class="btn full" onclick="closeModal()">知道了</button>`)}
-document.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>{page=b.dataset.page;render()}));
-function goSettings(){page="settings";render()}
-generateDue();render();
+document.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>{page=b.dataset.page;render();if(page==="settings")setTimeout(refreshJoinRequests,0)}));
+function goSettings(){page="settings";render();setTimeout(refreshJoinRequests,0)}
+generateDue();render();if(page==="settings")setTimeout(refreshJoinRequests,0);
 </script>
 </body></html>
