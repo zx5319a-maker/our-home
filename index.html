@@ -13,7 +13,7 @@
 </style></head>
 <body>
 <div class="app">
-<header class="top"><div><div class="brand">OUR HOME</div><div class="tag">OUR FAMILY · OUR LIFE</div></div><button class="brandmark" aria-label="家庭設定" title="家庭設定" onclick="goSettings()" style="border:0;cursor:pointer;color:#a98283;background:#f5e8e6"><svg viewBox="0 0 32 32" aria-hidden="true" style="width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round"><circle cx="16" cy="16" r="5.1"/><path d="M16 3.8v3.1M16 25.1v3.1M3.8 16h3.1M25.1 16h3.1M7.4 7.4l2.2 2.2M22.4 22.4l2.2 2.2M24.6 7.4l-2.2 2.2M9.6 22.4l-2.2 2.2"/><circle cx="16" cy="16" r="10.2" stroke-dasharray="2.2 3.2" stroke-width="1.5"/></svg></button></header>
+<header class="top"><div><div class="brand">OUR HOME</div><div class="tag">OUR FAMILY · OUR LIFE</div></div><button class="brandmark" aria-label="家庭設定" title="家庭設定" type="button" style="border:0;cursor:pointer;color:#a98283;background:#f5e8e6"><svg viewBox="0 0 32 32" aria-hidden="true" style="width:25px;height:25px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round"><circle cx="16" cy="16" r="5.1"/><path d="M16 3.8v3.1M16 25.1v3.1M3.8 16h3.1M25.1 16h3.1M7.4 7.4l2.2 2.2M22.4 22.4l2.2 2.2M24.6 7.4l-2.2 2.2M9.6 22.4l-2.2 2.2"/><circle cx="16" cy="16" r="10.2" stroke-dasharray="2.2 3.2" stroke-width="1.5"/></svg></button></header>
 <nav class="tabs">
 <button class="tab active" data-page="home"><span class="navicon"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.2 10.1c0-1.5 1.2-2.7 2.7-2.7h14.8c1.5 0 2.7 1.2 2.7 2.7v14.1c0 1.5-1.2 2.7-2.7 2.7H8.9c-1.5 0-2.7-1.2-2.7-2.7V10.1Z"/><path d="M6.5 11.1h17.1c1.5 0 2.7 1.2 2.7 2.7v1.1"/><path d="M21.4 16.1h6.1v6.3h-6.1a3.15 3.15 0 0 1 0-6.3Z"/><circle cx="22.2" cy="19.25" r=".65" fill="currentColor" stroke="none"/></svg></span>家庭收支</button>
 <button class="tab" data-page="shopping"><span class="navicon"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6.1 12.1h19.8l-2.1 13.2a2.1 2.1 0 0 1-2.1 1.8h-9.4a2.1 2.1 0 0 1-2.1-1.8L8.1 12.1Z"/><path d="M11.1 12.1 15 5.8a1.2 1.2 0 0 1 2 0l3.9 6.3"/><path d="M5.4 12.1h21.2"/><path d="m12.1 15.8 1 7.1M19.9 15.8l-1 7.1M16 15.5v7.6"/></svg></span>購物備忘</button>
@@ -219,6 +219,19 @@ window.refreshJoinRequests = refreshJoinRequests;
 </script>
 
 <script>
+// 設定頁不可依賴 Firebase module 是否成功載入；確保按鈕與設定畫面仍可運作。
+const ADMIN_EMAIL = window.ADMIN_EMAIL || "zx5319a@gmail.com";
+const DAD_EMAIL = window.DAD_EMAIL || "oliver60712@gmail.com";
+const isAdmin = () => {
+  try { if (typeof window.isAdmin === "function") return window.isAdmin(); } catch(e) {}
+  return (window.ourHomeLoginEmail || "").toLowerCase() === ADMIN_EMAIL;
+};
+const authorizedEmails = (data) => {
+  try { if (typeof window.authorizedEmails === "function") return window.authorizedEmails(data); } catch(e) {}
+  const fm = data?.familyMembers || {};
+  const list = Array.isArray(fm.authorizedEmails) ? fm.authorizedEmails : [];
+  return [...new Set([ADMIN_EMAIL, DAD_EMAIL, ...list.map(x => String(x).toLowerCase())])];
+};
 const DEFAULT_CATS={expense:["生活開銷","飲食餐飲","育兒開銷","交通醫療","其他支出"],income:["薪資收入","其他收入"]};
 const DEFAULT_CARDS=[
 {name:"祥｜玉山",holder:"祥",bank:"玉山",close:5,due:20},
@@ -400,8 +413,21 @@ function del(k,id){if(!confirm("確定要刪除這筆紀錄嗎？"))return;if(wi
 function editCard(i){let c=db.cards[i];modal("編輯信用卡",`<form id="cardForm"><div class="field"><label>卡片顯示名稱</label><input name="name" required value="${esc(c.name)}"></div><div class="field"><label>結帳日</label><input name="close" type="number" min="1" max="31" value="${c.close}"></div><div class="field"><label>繳款日</label><input name="due" type="number" min="1" max="31" value="${c.due}"></div><button class="btn full">儲存</button></form>`);$("#cardForm").onsubmit=e=>{e.preventDefault();let f=new FormData(e.target);db.cards[i]={...c,name:f.get("name"),close:+f.get("close"),due:+f.get("due")};save();closeModal()}}
 function editCats(){modal("編輯收支分類",`<div class="field"><label>支出分類（每行一個）</label><textarea id="exCats">${db.categories.expense.join("\n")}</textarea></div><div class="field"><label>收入分類（每行一個）</label><textarea id="inCats">${db.categories.income.join("\n")}</textarea></div><button class="btn full" onclick="db.categories.expense=$('#exCats').value.split('\\n').map(x=>x.trim()).filter(Boolean);db.categories.income=$('#inCats').value.split('\\n').map(x=>x.trim()).filter(Boolean);save();closeModal()">儲存分類</button>`)}
 function showFirebase(){modal("雲端同步設定",`<div class="notice">Google 登入成功不代表雲端同步完成。請另外確認頁面底部的同步狀態；若顯示同步失敗，請檢查 Firebase 授權網域、登入提供者及 Firestore 安全規則。</div><button class="btn full" onclick="closeModal()">知道了</button>`)}
-document.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>{page=b.dataset.page;render();if(page==="settings")setTimeout(refreshJoinRequests,0)}));
-function goSettings(){page="settings";render();setTimeout(refreshJoinRequests,0)}
-generateDue();render();if(page==="settings")setTimeout(refreshJoinRequests,0);
+document.querySelectorAll(".tab").forEach(b=>b.addEventListener("click",()=>{page=b.dataset.page;render();if(page==="settings" && typeof window.refreshJoinRequests === "function")setTimeout(window.refreshJoinRequests,0)}));
+function goSettings(){
+ try {
+  page="settings";
+  render();
+  if (typeof window.refreshJoinRequests === "function") setTimeout(window.refreshJoinRequests,0);
+ } catch(e) {
+  console.error("開啟家庭設定失敗",e);
+  const main=document.getElementById("main");
+  if(main) main.innerHTML='<section class="section"><div class="h1">家庭設定暫時無法載入</div><div class="notice">請重新整理頁面後再試一次；若仍無法開啟，請把錯誤畫面告訴我們。</div></section>';
+ }
+}
+window.goSettings = goSettings;
+const settingsButton=document.querySelector(".brandmark");
+if(settingsButton) settingsButton.addEventListener("click",goSettings);
+generateDue();render();if(page==="settings" && typeof window.refreshJoinRequests === "function")setTimeout(window.refreshJoinRequests,0);
 </script>
 </body></html>
