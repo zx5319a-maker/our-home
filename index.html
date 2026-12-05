@@ -136,7 +136,7 @@ let page="home",month=new Date(),modalType=null,statsMonth=new Date();
 const $=s=>document.querySelector(s), esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const money=n=>Number(n||0).toLocaleString("zh-TW");
 function cycle(d){let x=new Date(d),start=new Date(x.getFullYear(),x.getMonth(),10);if(x.getDate()<10)start.setMonth(start.getMonth()-1);let end=new Date(start.getFullYear(),start.getMonth()+1,9);return {start,end,label:`${start.getFullYear()}/${start.getMonth()+1}/${10} – ${end.getFullYear()}/${end.getMonth()+1}/9`}}
-function currentTx(){let c=cycle(new Date());return db.transactions.filter(t=>{let d=new Date(t.date+"T12:00:00");return d>=c.start&&d<=c.end})}
+function currentTx(){let c=cycle(new Date());let startDate=`${c.start.getFullYear()}-${String(c.start.getMonth()+1).padStart(2,"0")}-10`;let endDate=`${c.end.getFullYear()}-${String(c.end.getMonth()+1).padStart(2,"0")}-09`;return db.transactions.filter(t=>t.date&&t.date>=startDate&&t.date<=endDate)}
 function render(){document.querySelectorAll(".tab").forEach(b=>b.classList.toggle("active",b.dataset.page===page));let m=$("#main");m.innerHTML=page==="home"?home():page==="shopping"?shopping():page==="calendar"?calendar():page==="baby"?baby():page==="stats"?stats():settings()}
 function home(){let tx=currentTx(),inc=tx.filter(t=>t.kind==="收入").reduce((a,t)=>a+ +t.amount,0),out=tx.filter(t=>t.kind==="支出").reduce((a,t)=>a+ +t.amount,0),c=cycle(new Date());
 return `<section class="section"><div class="eyebrow">HELLO, OUR FAMILY ♡</div><div class="h1">家庭收支總覽</div><div class="sub">帳務期間：${c.label}　·　本期收支紀錄</div>
@@ -190,8 +190,18 @@ function resetExpiredCardDeposits(monthKey){
  }
 }
 function stats(){
- const key=`${statsMonth.getFullYear()}-${String(statsMonth.getMonth()+1).padStart(2,"0")}`;
- const monthTx=db.transactions.filter(t=>t.date&&t.date.slice(0,7)===key);
+ // 統計期間與首頁一致：每月 10 日至次月 9 日。
+ const period=cycle(statsMonth);
+ const start=period.start;
+ const end=period.end;
+ const key=`${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,"0")}`;
+ const startDate=`${start.getFullYear()}-${String(start.getMonth()+1).padStart(2,"0")}-10`;
+ const endDate=`${end.getFullYear()}-${String(end.getMonth()+1).padStart(2,"0")}-09`;
+ const periodLabel=`${start.getFullYear()}/${start.getMonth()+1}/10 – ${end.getFullYear()}/${end.getMonth()+1}/9`;
+ const monthTx=db.transactions.filter(t=>{
+   if(!t.date)return false;
+   return t.date>=startDate&&t.date<=endDate;
+ });
  const tx=monthTx.filter(t=>t.kind==="支出");
  const incomeTx=monthTx.filter(t=>t.kind==="收入");
  const incomeTotal=incomeTx.reduce((s,t)=>s+Number(t.amount||0),0);
@@ -202,13 +212,17 @@ function stats(){
  const cards=(db.cards||[]).map(c=>({name:c.name,total:tx.filter(t=>t.payment==="信用卡"&&t.card===c.name).reduce((s,t)=>s+Number(t.amount||0),0),due:c.due}));
  resetExpiredCardDeposits(key);
  const deposits=db.cardDeposits||{};
- return `<section class="section"><div class="eyebrow">MONTHLY DATABASE</div><div class="h1">每月統計資料庫</div><div class="sub">依照實際收支紀錄自動彙整，不重複計算信用卡繳款。</div>
- <div class="card"><div class="monthbar"><button class="btn small secondary" onclick="moveStats(-1)">‹</button><b>${key.replace("-"," 年 ")} 月</b><button class="btn small secondary" onclick="moveStats(1)">›</button></div>
- <div class="stats"><div class="stat"><small>每月總收入</small><b class="income">$${money(incomeTotal)}</b></div><div class="stat"><small>每月總支出</small><b>$${money(total)}</b></div><div class="stat"><small>本月剩餘</small><b class="${balance>=0?"income":"expense"}">$${money(balance)}</b></div><div class="stat"><small>信用卡支出</small><b>$${money(cardTotal)}</b></div><div class="stat"><small>非信用卡支出</small><b>$${money(nonCard)}</b></div><div class="stat"><small>收支筆數</small><b>${monthTx.length} 筆</b></div></div><div class="notice" style="margin-top:10px">本月剩餘 = 總收入 − 總支出；收入與支出皆依紀錄日期統計。</div></div>
+ return `<section class="section"><div class="eyebrow">MONTHLY DATABASE</div><div class="h1">每月統計資料庫</div><div class="sub">統一依每月 10 日至次月 9 日計算；信用卡結帳日不影響帳務歸屬。</div>
+ <div class="card"><div class="monthbar"><button class="btn small secondary" onclick="moveStats(-1)">‹</button><b>${periodLabel}</b><button class="btn small secondary" onclick="moveStats(1)">›</button></div>
+ <div class="stats"><div class="stat"><small>本期總收入</small><b class="income">$${money(incomeTotal)}</b></div><div class="stat"><small>本期總支出</small><b>$${money(total)}</b></div><div class="stat"><small>本期剩餘</small><b class="${balance>=0?"income":"expense"}">$${money(balance)}</b></div><div class="stat"><small>信用卡支出</small><b>$${money(cardTotal)}</b></div><div class="stat"><small>非信用卡支出</small><b>$${money(nonCard)}</b></div><div class="stat"><small>收支筆數</small><b>${monthTx.length} 筆</b></div></div><div class="notice" style="margin-top:10px">本期剩餘 = 總收入 − 總支出。所有收入、現金支出及信用卡消費，都依實際紀錄日期歸入本期（10 日至次月 9 日）；信用卡結帳日只影響銀行帳單，不改變帳本月份。繳信用卡帳單不再新增一筆支出，避免重複計算。</div></div>
  <div class="card"><b>各支出分類</b>${(db.categories.expense||[]).map(cat=>{let n=tx.filter(t=>t.category===cat).reduce((s,t)=>s+Number(t.amount||0),0);return `<div class="listitem"><span class="grow">${esc(cat)}</span><b>$${money(n)}</b></div>`}).join("")}</div>
- <div class="card"><b>四張信用卡支出與存款確認</b>${cards.map(c=>{let id=key+"|"+c.name,done=!!deposits[id],due=cardDueDate(key,c.due),expired=new Date().toLocaleDateString("en-CA")>due;return `<div class="listitem"><div class="grow"><b>${esc(c.name)}</b><div class="muted">本月支出 $${money(c.total)} · ${c.due} 日繳款</div></div><label class="row" style="font-size:12px"><input type="checkbox" ${done?"checked":""} ${expired?"disabled":""} onchange="setCardDeposit('${esc(id)}',this.checked)"> 已存款</label><span class="pill ${done?"greenpill":"pinkpill"}">${done?"已存好":"待存款"}</span></div>`}).join("")}<div class="notice">存款確認代表已將自動扣款所需款項存好，不代表銀行已完成扣款。每張卡在當月繳款日隔天會自動重設為「待存款」，供下個月重新確認。</div></div></section>`;
+ <div class="card"><b>四張信用卡支出與存款確認</b>${cards.map(c=>{let id=key+"|"+c.name,done=!!deposits[id],due=cardDueDate(key,c.due),expired=new Date().toLocaleDateString("en-CA")>due;return `<div class="listitem"><div class="grow"><b>${esc(c.name)}</b><div class="muted">本期支出 $${money(c.total)} · ${start.getMonth()+1} 月 ${c.due} 日繳款</div></div><label class="row" style="font-size:12px"><input type="checkbox" ${done?"checked":""} ${expired?"disabled":""} onchange="setCardDeposit('${esc(id)}',this.checked)"> 已存款</label><span class="pill ${done?"greenpill":"pinkpill"}">${done?"已存好":"待存款"}</span></div>`}).join("")}<div class="notice">存款確認代表已將自動扣款所需款項存好，不代表銀行已完成扣款。每張卡在當月繳款日隔天會自動重設為「待存款」，供下個月重新確認。</div></div></section>`;
 }
-function moveStats(n){statsMonth=new Date(statsMonth.getFullYear(),statsMonth.getMonth()+n,1);render()}
+function moveStats(n){
+ const current=cycle(statsMonth).start;
+ statsMonth=new Date(current.getFullYear(),current.getMonth()+n,10);
+ render();
+}
 function setCardDeposit(id,v){db.cardDeposits=db.cardDeposits||{};db.cardDeposits[id]=v;save()}
 function recurringManagement(){
  const rules=db.recurringRules||[];
