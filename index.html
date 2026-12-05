@@ -456,7 +456,13 @@ function editRecurring(id){
 function updateRule(id){let r=db.recurringRules.find(x=>x.id===id);r.template.amount=Number($("#ruleAmount").value);save();closeModal()}
 function toggleRule(id){let r=db.recurringRules.find(x=>x.id===id);r.active=!r.active;save();closeModal()}
 function skipRule(id){let r=db.recurringRules.find(x=>x.id===id);r.skipped=r.skipped||[];r.skipped.push(nextOccurrence(r));save();closeModal()}
-function removeRule(id){if(!confirm("刪除循環設定？過去紀錄會保留。"))return;db.recurringRules=db.recurringRules.filter(x=>x.id!==id);save();closeModal()}
+function removeRule(id){
+ if(!confirm("刪除循環設定？過去紀錄會保留。"))return;
+ if(window.ourHomeMarkDeleted)window.ourHomeMarkDeleted("recurringRules",id);
+ db.recurringRules=db.recurringRules.filter(x=>x.id!==id);
+ save();
+ closeModal();
+}
 function nextOccurrence(r){let d=new Date(r.lastGenerated+"T12:00:00");if(r.frequency==="monthly"){let y=d.getFullYear(),m=d.getMonth()+1,day=Number(r.template.date.slice(8,10));return new Date(y,m,Math.min(day,new Date(y,m+1,0).getDate())).toLocaleDateString("en-CA")}return new Date(d.getFullYear()+1,d.getMonth(),d.getDate()).toLocaleDateString("en-CA")}
 function generateDue(){let today=new Date().toLocaleDateString("en-CA"),changed=false;(db.recurringRules||[]).forEach(r=>{if(!r.active)return;let guard=0;while(guard++<240){let next=nextOccurrence(r);if(next>today)break;r.lastGenerated=next;changed=true;if((r.skipped||[]).includes(next))continue;let exists=db.transactions.some(t=>t.recurringRuleId===r.id&&t.date===next);if(!exists){db.transactions.push({...r.template,id:crypto.randomUUID(),date:next,recurringRuleId:r.id,generated:true});changed=true;}}});if(changed){localStorage.setItem("ourhome-data-v2",JSON.stringify(db));if(window.ourHomeCloudSave)window.ourHomeCloudSave(db)}}
 
