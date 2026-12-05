@@ -310,10 +310,11 @@ function childFundRows(){
  const totalPages=Math.ceil(all.length/perPage);
  if(childFundPage>Math.max(1,totalPages))childFundPage=Math.max(1,totalPages);
  if(childFundPage<1)childFundPage=1;
+
  const start=(childFundPage-1)*perPage;
  const shown=all.slice(start,start+perPage);
 
- return shown.map(x=>`
+ const rows=shown.map(x=>`
   <div class="listitem" style="cursor:pointer" onclick="openChildFundDetail('${esc(x.id)}')">
    <div class="grow">
     <b>${esc(x.label)} · ${esc(x.giver||x.purpose||x.target||"")}</b>
@@ -322,24 +323,24 @@ function childFundRows(){
    </div>
    <b>${x.sign}$${money(x.amount)}</b>
   </div>
- `).join("")||'<div class="empty">還沒有小金庫紀錄</div>'}
- ${totalPages>1?`
+ `).join("")||'<div class="empty">還沒有小金庫紀錄</div>';
+
+ const pager=totalPages>1?`
   <div style="display:flex;justify-content:center;align-items:center;gap:8px;flex-wrap:wrap;margin-top:16px">
    <button class="btn small secondary" ${childFundPage===1?"disabled":""} onclick="setChildFundPage(${childFundPage-1})">上一頁</button>
    ${Array.from({length:totalPages},(_,i)=>i+1).map(n=>`<button class="btn small ${n===childFundPage?"":"secondary"}" onclick="setChildFundPage(${n})">${n}</button>`).join("")}
    <button class="btn small secondary" ${childFundPage===totalPages?"disabled":""} onclick="setChildFundPage(${childFundPage+1})">下一頁</button>
   </div>
   <div class="muted" style="text-align:center;font-size:12px;margin-top:8px">第 ${childFundPage} 頁，共 ${totalPages} 頁 · 每頁 10 筆</div>
- `:""}
- `;
+ `:"";
+
+ return `${rows}${pager}`;
 }
 
 function setChildFundPage(n){
  childFundPage=n;
  render();
 }
-
-
 function openChildFundDetail(id){
  let x=[
   ...(db.childFund?.gifts||[]),
