@@ -271,7 +271,7 @@ function load(){
   return {...blank(),childFund:{gifts:[],transfers:[],uses:[]},recurringRules:[],cardDeposits:{}};
 }
 function save(){localStorage.setItem("ourhome-data-v2",JSON.stringify(db));render();if(window.ourHomeCloudSave)window.ourHomeCloudSave(db)}
-let page="home",month=new Date(),modalType=null,statsMonth=new Date();
+let page="home",month=new Date(),modalType=null,statsMonth=new Date(),childFundPage=1;
 const $=s=>document.querySelector(s), esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const money=n=>Number(n||0).toLocaleString("zh-TW");
 function cycle(d){let x=new Date(d),start=new Date(x.getFullYear(),x.getMonth(),10);if(x.getDate()<10)start.setMonth(start.getMonth()-1);let end=new Date(start.getFullYear(),start.getMonth()+1,9);return {start,end,label:`${start.getFullYear()}/${start.getMonth()+1}/${10} – ${end.getFullYear()}/${end.getMonth()+1}/9`}}
@@ -298,6 +298,7 @@ ${childFundRows()}</div><div class="card"><b>紀錄小提醒</b><p class="muted"
 function childGiftTotal(){return (db.childFund?.gifts||[]).reduce((s,x)=>s+Number(x.amount||0),0)}
 function childBalance(){return childGiftTotal()-(db.childFund?.uses||[]).reduce((s,x)=>s+Number(x.amount||0),0)}
 function childGiverStats(){let m={};(db.childFund?.gifts||[]).forEach(x=>m[x.giver]=(m[x.giver]||0)+Number(x.amount||0));return Object.entries(m).map(([n,v])=>`${esc(n)} $${money(v)}`).join("、")||"尚無紅包紀錄"}
+
 function childFundRows(){
  let all=[
   ...(db.childFund?.gifts||[]).map(x=>({...x,label:"紅包收入",sign:"+"})),
@@ -305,7 +306,14 @@ function childFundRows(){
   ...(db.childFund?.transfers||[]).map(x=>({...x,label:"轉存（不扣餘額）",sign:"↗"}))
  ].sort((a,b)=>b.date.localeCompare(a.date));
 
- return all.map(x=>`
+ const perPage=10;
+ const totalPages=Math.ceil(all.length/perPage);
+ if(childFundPage>Math.max(1,totalPages))childFundPage=Math.max(1,totalPages);
+ if(childFundPage<1)childFundPage=1;
+ const start=(childFundPage-1)*perPage;
+ const shown=all.slice(start,start+perPage);
+
+ return shown.map(x=>`
   <div class="listitem" style="cursor:pointer" onclick="openChildFundDetail('${esc(x.id)}')">
    <div class="grow">
     <b>${esc(x.label)} · ${esc(x.giver||x.purpose||x.target||"")}</b>
@@ -314,7 +322,21 @@ function childFundRows(){
    </div>
    <b>${x.sign}$${money(x.amount)}</b>
   </div>
- `).join("")||'<div class="empty">還沒有小金庫紀錄</div>';
+ `).join("")||'<div class="empty">還沒有小金庫紀錄</div>'}
+ ${totalPages>1?`
+  <div style="display:flex;justify-content:center;align-items:center;gap:8px;flex-wrap:wrap;margin-top:16px">
+   <button class="btn small secondary" ${childFundPage===1?"disabled":""} onclick="setChildFundPage(${childFundPage-1})">上一頁</button>
+   ${Array.from({length:totalPages},(_,i)=>i+1).map(n=>`<button class="btn small ${n===childFundPage?"":"secondary"}" onclick="setChildFundPage(${n})">${n}</button>`).join("")}
+   <button class="btn small secondary" ${childFundPage===totalPages?"disabled":""} onclick="setChildFundPage(${childFundPage+1})">下一頁</button>
+  </div>
+  <div class="muted" style="text-align:center;font-size:12px;margin-top:8px">第 ${childFundPage} 頁，共 ${totalPages} 頁 · 每頁 10 筆</div>
+ `:""}
+ `;
+}
+
+function setChildFundPage(n){
+ childFundPage=n;
+ render();
 }
 
 
