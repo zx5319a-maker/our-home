@@ -317,6 +317,7 @@ function childFundRows(){
  `).join("")||'<div class="empty">還沒有小金庫紀錄</div>';
 }
 
+
 function openChildFundDetail(id){
  let x=[
   ...(db.childFund?.gifts||[]),
@@ -343,8 +344,21 @@ function openChildFundDetail(id){
     <div style="padding:10px 12px;background:var(--paper,#fffdf9);border-radius:10px;white-space:pre-wrap;overflow-wrap:anywhere">${esc(String(v))}</div>
    </div>
   `).join("")}
+  <button class="btn full" style="background:#d97979;color:white;margin-top:12px" onclick="deleteChildFundRecord('${esc(id)}')">刪除這筆紀錄</button>
  `);
 }
+
+function deleteChildFundRecord(id){
+ if(!confirm("確定要刪除這筆小金庫紀錄嗎？刪除後無法復原。"))return;
+
+ ["gifts","uses","transfers"].forEach(type=>{
+  db.childFund[type]=(db.childFund?.[type]||[]).filter(x=>x.id!==id);
+ });
+
+ save();
+ closeModal();
+}
+
 
 function openChildGift(){childForm("新增紅包", "gift")}
 function openChildUse(){childForm("新增提領／使用", "use")}
