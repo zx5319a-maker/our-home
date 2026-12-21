@@ -450,8 +450,13 @@ function openChildFundDetail(id){
 function deleteChildFundRecord(id){
  if(!confirm("確定要刪除這筆小金庫紀錄嗎？刪除後無法復原。"))return;
 
+ // 先標記明確的子帳戶集合刪除紀錄，避免 Firebase 合併舊快照時把資料加回來。
  ["gifts","uses","transfers"].forEach(type=>{
-  db.childFund[type]=(db.childFund?.[type]||[]).filter(x=>x.id!==id);
+  const rows=db.childFund?.[type]||[];
+  if(rows.some(x=>String(x.id)===String(id))){
+   if(window.ourHomeMarkDeleted)window.ourHomeMarkDeleted("childFund."+type,id);
+   db.childFund[type]=rows.filter(x=>String(x.id)!==String(id));
+  }
  });
 
  save();
